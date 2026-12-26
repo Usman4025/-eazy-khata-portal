@@ -473,10 +473,10 @@ V.vendor = async (arg) => {
     <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-newv>+ New statement group</button><a class="pill" style="padding:8px 12px;text-decoration:none" href="#vgroups">Vendor groups →</a></div>` +
     table([{ t: 'Statement group', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b><br><span class="mute" style="font-size:13px">${v.statement_group ? 'WhatsApp: ' + esc(v.statement_group) : 'no WhatsApp statement group linked'} · ${v.groups} vendor group(s)</span>` },
       { t: 'Rate', n: 1, f: (v) => v.rate ?? '' }, { t: 'Old due', n: 1, f: (v) => n0(v.opening) }, { t: 'Groups due', n: 1, f: (v) => n0(v.due) },
-      { t: 'Paid', n: 1, f: (v) => n0(v.paid) }, { t: 'Remaining due', n: 1, f: (v) => `<b>${n0(v.remaining)}</b>` },
-      { t: 'His statement says', n: 1, f: (v) => v.his_remaining != null ? `${n0(v.his_remaining)}<br><span class="mute" style="font-size:12px">${dshow(v.his_date)}</span>` : '<span class="mute">-</span>' }], d.list,
-      { click: 1, foot: ['Total', '', n0(tot('opening')), n0(tot('due')), n0(tot('paid')), n0(tot('remaining')), n0(tot('his_remaining'))] }) +
-    `<p class="mute" style="font-size:13px">Remaining due = old due + every vendor group's daily due (customer transactions at the vendor rate) − paid. "His statement says" is the vendor's own number, to compare.</p>`;
+      { t: 'Paid', n: 1, f: (v) => n0(v.paid) },
+      { t: 'Remaining due', n: 1, f: (v) => v.his_remaining != null ? `<b>${n0(v.his_remaining)}</b><br><span class="mute" style="font-size:12px">his statement ${dshow(v.his_date)}</span>` : `<b>${n0(v.remaining)}</b><br><span class="mute" style="font-size:12px">from groups</span>` }], d.list,
+      { click: 1, foot: ['Total', '', n0(tot('opening')), n0(tot('due')), n0(tot('paid')), n0(d.list.reduce((x, v) => x + Number(v.his_remaining ?? v.remaining ?? 0), 0))] }) +
+    `<p class="mute" style="font-size:13px">"Groups due" = the customer transactions we found in his vendor groups, at the vendor rate. Remaining due comes from his own statement while our tracking still misses some of his transactions (open a statement group to see how much is found).</p>`;
   }
   const d = await api('stmt_detail', { code: arg }); V.vendor.d = d;
   const work = d.groups.filter((g) => !g.statement_only), stg = d.groups.filter((g) => g.statement_only);
@@ -484,24 +484,29 @@ V.vendor = async (arg) => {
   for (const day of d.days) {
     const due = day.dues.reduce((x, y) => x + Number(y.due || 0), 0), paid = Number(day.statement?.paid_sar || 0);
     const open = bal; bal = Math.round((bal + due - paid) * 100) / 100;
-    rows.push({ ...day, open, due, paid, bal, his: day.statement?.closing_sar ?? null, hisPkr: day.statement?.purchase_pkr ?? null, pkr: day.dues.reduce((x, y) => x + Number(y.pkr || 0), 0) });
+    const hisTotal = day.statement ? Number(day.statement.purchase_sar || 0) + Number(day.statement.package_sar || 0) : null;
+    rows.push({ ...day, open, due, paid, bal, his: day.statement?.closing_sar ?? null, hisOpen: day.statement?.opening_sar ?? null, hisTotal, gap: hisTotal != null ? hisTotal - due : null, pkr: day.dues.reduce((x, y) => x + Number(y.pkr || 0), 0) });
   }
   const T = (k) => rows.reduce((x, r) => x + (Number(r[k]) || 0), 0);
+  const lastHis = [...rows].reverse().find((r) => r.his != null), found = T('hisTotal') ? Math.round(T('due') / T('hisTotal') * 100) : null;
   return `<div class="head"><h2><a href="#vendor">Statement groups</a> › ${esc(d.vendor.code)} ${esc(d.vendor.name)}</h2>
     <span class="mute">${stg.length ? 'WhatsApp statement group: ' + stg.map((g) => esc(g.group_name)).join(', ') : 'No WhatsApp statement group linked yet'}</span></div>
   <div class="kpis"><div><small>Old due ${dshow(d.days[0]?.d)}</small><strong>${n0(d.opening)} SAR</strong></div>
-    <div><small>All groups due</small><strong>${n0(T('due'))} SAR</strong></div><div><small>Paid</small><strong>${n0(T('paid'))} SAR</strong></div>
-    <div class="y"><small>Remaining due</small><strong>${n0(bal)} SAR</strong></div></div>
+    <div><small>His total (all groups)</small><strong>${T('hisTotal') ? n0(T('hisTotal')) + ' SAR' : '-'}</strong><small>${found != null ? `we found ${n0(T('due'))} SAR in his groups (${found}%)` : `groups due ${n0(T('due'))} SAR`}</small></div>
+    <div><small>Paid</small><strong>${n0(T('paid'))} SAR</strong></div>
+    <div class="y"><small>Remaining due${lastHis ? ' · his statement ' + dshow(lastHis.d) : ''}</small><strong>${n0(lastHis ? lastHis.his : bal)} SAR</strong></div></div>
   <div class="btns noprint" style="margin-bottom:12px"><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
   <h3 style="margin:0 0 10px">Daily statement</h3>` +
-  table([{ t: 'Day', f: (r) => dshow(r.d) }, { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'Old due', n: 1, f: (r) => n0(r.open) },
+  table([{ t: 'Day', f: (r) => dshow(r.d) }, { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'Old due', n: 1, f: (r) => n0(r.hisOpen ?? r.open) },
     ...work.map((g) => ({ t: esc(g.group_name), n: 1, f: (r) => { const x = r.dues.find((y) => y.gid === g.group_id); return x ? `<a href="#vgroup-${encodeURIComponent(g.group_id)}">${n0(x.due)}</a>` : ''; } })),
-    { t: 'Total due today', n: 1, f: (r) => `<b>${n0(r.due)}</b>` }, { t: 'Paid', n: 1, f: (r) => n0(r.paid) }, { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.bal)}</b>` },
-    { t: 'His statement', n: 1, f: (r) => r.his != null ? n0(r.his) : '' },
-    { t: 'Difference', n: 1, f: (r) => r.his == null ? '' : `<span class="${Math.abs(Number(r.his) - r.bal) > 5 ? 'bad' : 'good'}">${n0(Number(r.his) - r.bal)}</span>` }],
-    [...rows].reverse(), { foot: ['Total', '', '', ...work.map((g) => n0(rows.reduce((x, r) => x + Number((r.dues.find((y) => y.gid === g.group_id) || {}).due || 0), 0))), n0(T('due')), n0(T('paid')), n0(bal), '', ''] }) +
-  `<p class="mute" style="font-size:13px">Each group's daily due = its customer transactions that day ÷ the vendor rate. Tap a number to open that group's ledger.
-    "Difference" = his statement − our remaining due: a difference means some of his transactions are not matched to a customer yet (or his statement has something extra).</p>
+    { t: 'Groups total', n: 1, f: (r) => `<b>${n0(r.due)}</b>` },
+    { t: 'His total today', n: 1, f: (r) => r.hisTotal != null ? n0(r.hisTotal) : '' },
+    { t: 'Not found yet', n: 1, f: (r) => r.gap == null ? '' : `<span class="${Math.abs(r.gap) > 5 ? 'bad' : 'good'}">${n0(r.gap)}</span>` },
+    { t: 'Paid', n: 1, f: (r) => n0(r.paid) },
+    { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.his != null ? r.his : r.bal)}</b>` }],
+    [...rows].reverse(), { foot: ['Total', '', '', ...work.map((g) => n0(rows.reduce((x, r) => x + Number((r.dues.find((y) => y.gid === g.group_id) || {}).due || 0), 0))), n0(T('due')), n0(T('hisTotal')), n0(T('gap')), n0(T('paid')), n0(lastHis ? lastHis.his : bal)] }) +
+  `<p class="mute" style="font-size:13px">Each group's daily due = its customer transactions that day ÷ the vendor rate (tap a number to open that group's ledger). "His total today" is what his statement charges for all groups.
+    "Not found yet" = his total − what we found in his groups: transactions we could not match yet (mostly requests sent only as a picture). It gets smaller when pictures are read. Remaining due is from his statement; on days without his statement it is our own count.</p>
   <div id="fullledger"></div>`;
 };
 V.vendor.after = (el) => {
