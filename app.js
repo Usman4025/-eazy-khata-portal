@@ -6,6 +6,7 @@ const SB = 'https://npbuiplisvqommyrnina.supabase.co';
 const KEY = 'sb_publishable_VqJ-X9edORuRVI5gRI6FsQ_KFqA3Z3_'; // public key: only allows login; all data is behind the portal API
 // run the server next to the database (Mumbai) so pages load fast
 const API = SB + '/functions/v1/ek-portal-api?forceFunctionRegion=ap-south-1';
+const REPORTS_API = SB + '/functions/v1/ek-portal-reports?forceFunctionRegion=ap-south-1';
 const DEMO = !!window.DEMO_API;
 if (!DEMO && window.top !== window.self) { document.body.textContent = ''; return; } // never inside someone else's frame
 
@@ -64,7 +65,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(action === 'report' ? REPORTS_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -106,7 +107,7 @@ const VIEWS = [
   ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Vendors'], ['agent', 'Agents'],
   ['packages', 'Packages'], ['profit', 'Profit'], ['expenses', 'Expenses'], ['rates', 'Rates'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes'],
 ];
-const ADMIN = [['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups']];
+const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups']];
 let badges = {};
 function nav() {
   const cur = (location.hash.slice(1) || 'dashboard').split('-')[0];
@@ -639,6 +640,76 @@ V.packages.after = (el) => {
     busy(e.target, async () => { await api('plan_assign', { plan_id: null, codes, target }); toast('Plan taken off'); render(); }); };
 };
 
+// ---------- Reports (owner): position + profit - expenses for any period ----------
+let RF = { preset: 'month', group: 'day', from: '', to: '' };
+const isoDay = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+function rangeOf(preset) {
+  const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Riyadh' })), y = now.getFullYear(), m = now.getMonth();
+  const d = (yy, mm, dd) => isoDay(new Date(yy, mm, dd));
+  if (preset === 'today') return [isoDay(now), isoDay(now)];
+  if (preset === 'yesterday') { const t = new Date(now); t.setDate(t.getDate() - 1); return [isoDay(t), isoDay(t)]; }
+  if (preset === '7d') { const t = new Date(now); t.setDate(t.getDate() - 6); return [isoDay(t), isoDay(now)]; }
+  if (preset === 'month') return [d(y, m, 1), isoDay(now)];
+  if (preset === 'lastmonth') return [d(y, m - 1, 1), d(y, m, 0)];
+  if (preset === 'year') return [d(y, 0, 1), isoDay(now)];
+  if (preset === 'all') return ['', ''];
+  return [RF.from, RF.to];
+}
+V.reports = async () => {
+  const [from, to] = RF.preset === 'custom' ? [RF.from, RF.to] : rangeOf(RF.preset);
+  const d = await api('report', { from, to, group: RF.group });
+  const P = d.position, T = d.totals, label = (x) => RF.group === 'month' ? new Date(x + '-01T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : dshow(x);
+  const presets = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['all', 'All'], ['custom', 'Custom']];
+  const diff = Number(P.difference_sar);
+  return `<div class="head"><h2>Reports</h2><span class="mute">${dshow(d.from)} – ${dshow(d.to)}${d.from === d.ledger_start ? ' (books start ' + dshow(d.ledger_start) + ')' : ''}</span></div>
+  <div class="box noprint" style="margin-bottom:18px">
+    <div class="btns" style="margin-bottom:10px">${presets.map(([k, t]) => `<button class="${RF.preset === k ? '' : 'ghost'} sm" data-rp="${k}">${t}</button>`).join('')}</div>
+    <form id="rf" class="row" ${RF.preset === 'custom' ? '' : 'hidden'}><div><label for="rfrom">From</label><input id="rfrom" type="date" value="${esc(d.from)}" min="${esc(d.ledger_start)}"></div>
+      <div><label for="rto">To</label><input id="rto" type="date" value="${esc(d.to)}" min="${esc(d.ledger_start)}"></div><button type="submit">Show</button></form>
+    <div class="btns" style="margin-top:6px"><span class="mute" style="align-self:center">Show by:</span><button class="${RF.group === 'day' ? '' : 'ghost'} sm" data-rg="day">Day</button><button class="${RF.group === 'month' ? '' : 'ghost'} sm" data-rg="month">Month</button>
+      <button class="ghost sm" id="rprint" style="margin-left:auto">Print / PDF</button></div>
+  </div>
+  <h3 style="margin:0 0 10px">Position on ${dshow(P.as_of)}</h3>
+  <div class="kpis">
+    <div><small>Customers owe us</small><strong>${n0(P.customers_owe_sar)} SAR</strong></div>
+    <div><small>We owe vendors (pending)</small><strong>${n0(P.vendors_pending_sar)} SAR</strong></div>
+    <div class="y"><small>Difference (customers − vendors)</small><strong>${diff < 0 ? '−' : ''}${n0(Math.abs(diff))} SAR</strong></div>
+    <div><small>Cash with agents</small><strong>${n0(P.agent_cash_sar)} SAR</strong></div>
+  </div>
+  <p class="mute" style="font-size:13px;margin-top:-14px">${diff >= 0 ? 'Customers owe you more than you owe vendors' : 'You owe vendors more than customers owe you'} by ${n0(Math.abs(diff))} SAR.
+    ${d.vendors_without_statement.length ? `Vendors without a statement yet (counted as 0): ${esc(d.vendors_without_statement.join(', '))}.` : ''}</p>
+  <h3 style="margin:22px 0 10px">Profit for this period</h3>
+  <div class="kpis">
+    <div><small>Sale</small><strong>${n0(T.sale_sar)} SAR</strong><small>${n0(T.pkr)} PKR sent</small></div>
+    <div><small>Collected from customers</small><strong>${n0(T.collected_sar)} SAR</strong></div>
+    <div><small>Gross profit</small><strong>${n2(T.gross_profit_sar)} SAR</strong></div>
+    <div><small>Expenses</small><strong>${n2(T.expenses_sar)} SAR</strong></div>
+    <div class="y"><small>Remaining profit (profit − expenses)</small><strong>${n2(T.net_profit_sar)} SAR</strong></div>
+  </div>
+  <h3 style="margin:22px 0 10px">By ${RF.group}</h3>
+  ${table([{ t: RF.group === 'month' ? 'Month' : 'Day', f: (r) => label(r.period) }, { t: 'PKR sent', n: 1, f: (r) => n0(r.pkr) }, { t: 'Sale SAR', n: 1, f: (r) => n0(r.sale_sar) },
+    { t: 'Collected', n: 1, f: (r) => n0(r.collected_sar) }, { t: 'Vendor purchase', n: 1, f: (r) => n0(r.vendor_purchase_sar) }, { t: 'Paid to vendor', n: 1, f: (r) => n0(r.paid_to_vendor_sar) },
+    { t: 'Gross profit', n: 1, f: (r) => n2(r.gross_profit_sar), c: (r) => cls(r.gross_profit_sar) }, { t: 'Expenses', n: 1, f: (r) => n2(r.expenses_sar) },
+    { t: 'Remaining profit', n: 1, f: (r) => `<b>${n2(r.net_profit_sar)}</b>`, c: (r) => cls(r.net_profit_sar) },
+    { t: 'Customers owe (end)', n: 1, f: (r) => n0(r.market_due_end) }], d.rows,
+    { empty: 'No data in this period.', foot: ['Total', n0(T.pkr), n0(T.sale_sar), n0(T.collected_sar), n0(T.vendor_purchase_sar), n0(T.paid_to_vendor_sar), n2(T.gross_profit_sar), n2(T.expenses_sar), n2(T.net_profit_sar), ''] })}
+  <div class="grid2" style="margin-top:22px">
+    <div><h3 style="margin:0 0 10px">Vendors pending on ${dshow(P.as_of)}</h3>
+      ${table([{ t: 'Vendor', f: (r) => `${esc(r.code)} ${esc(r.name)}` }, { t: 'Statement date', f: (r) => r.business_date ? dshow(r.business_date) : '<span class="mute">no statement</span>' },
+        { t: 'We owe SAR', n: 1, f: (r) => r.closing_sar == null ? '' : n0(r.closing_sar) }], d.vendors, { foot: ['Total', '', n0(P.vendors_pending_sar)] })}
+      <h3 style="margin:22px 0 10px">Expenses by category</h3>
+      ${table([{ t: 'Category', k: 'category' }, { t: 'Entries', n: 1, k: 'n' }, { t: 'SAR', n: 1, f: (r) => n2(r.amount) }], d.expenses_by_category, { empty: 'No expenses in this period.', foot: ['Total', '', n2(T.expenses_sar)] })}</div>
+    <div><h3 style="margin:0 0 10px">Biggest customer dues on ${dshow(P.as_of)}</h3>
+      ${table([{ t: 'Customer', f: (r) => `<a href="#ledger-${esc(r.code)}">${esc(r.code)} ${esc(r.name)}</a>${r.area ? `<br><span class="mute">${esc(r.area)}</span>` : ''}` }, { t: 'Due SAR', n: 1, f: (r) => n0(r.due) }], d.top_dues)}</div>
+  </div>`;
+};
+V.reports.after = () => {
+  $$('[data-rp]').forEach((b) => b.onclick = () => { RF.preset = b.dataset.rp; if (RF.preset === 'custom') { $('#rf').hidden = false; return; } render(); });
+  $$('[data-rg]').forEach((b) => b.onclick = () => { RF.group = b.dataset.rg; render(); });
+  $('#rf').onsubmit = (e) => { e.preventDefault(); RF.preset = 'custom'; RF.from = $('#rfrom').value; RF.to = $('#rto').value; render(); };
+  $('#rprint').onclick = () => print();
+};
+
 V.profit = async () => {
   const d = await api('profit');
   return `<div class="head"><h2>Profit</h2><span class="mute">Profit = vendor rate − customer rate. Example: vendor 73.8, customer 72.8 → 1 PKR profit on every SAR.</span></div>
@@ -856,7 +927,7 @@ V.backups.after = (el) => {
 // ---------- router ----------
 async function render() {
   const [view, ...rest] = (location.hash.slice(1) || 'dashboard').split('-');
-  const adminView = ['admin', 'users', 'logs', 'trash', 'backups'].includes(view);
+  const adminView = ['reports', 'admin', 'users', 'logs', 'trash', 'backups'].includes(view);
   const key = V[view] && (!adminView || ME?.role === 'owner') ? view : 'dashboard', arg = decodeURIComponent(rest.join('-'));
   nav(); const main = $('#main');
   main.innerHTML = '<p class="loading">Loading…</p>';
