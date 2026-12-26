@@ -466,8 +466,9 @@ V.vendor = async (arg) => {
     table([{ t: 'Vendor', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b>` }, { t: 'Groups', n: 1, f: (v) => v.groups.length },
       { t: 'Total due SAR', n: 1, f: (v) => v.with_statement ? `<b>${n0(v.total_due_sar)}</b> <span class="mute" style="font-size:12px">${dshow(v.total_date)}</span>` : '<span class="mute">no statement yet</span>' }], d.list,
       { click: 1, foot: ['Total', '', n0(total)] }) +
-    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">Open a vendor and use "Add group" to put these under him.</p>` +
-      table([{ t: 'Group', k: 'group_name' }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' }], d.unassigned) : '');
+    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">Choose the vendor next to a group and press "Put under". New WhatsApp groups appear here by themselves after the first message in them.</p>` +
+      table([{ t: 'Group', k: 'group_name' }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' },
+        { t: '', f: (g) => `<div class="btns noprint"><select data-gv="${esc(g.group_id)}" aria-label="Vendor for ${esc(g.group_name)}" style="min-width:180px"><option value="">Choose vendor…</option>${d.list.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</select><button class="ghost sm" data-gput="${esc(g.group_id)}">Put under</button></div>` }], d.unassigned) : '');
   }
   const v = d.list.find((x) => x.code === arg); if (!v) return '<p class="bad">Vendor not found.</p>';
   return `<div class="head"><h2><a href="#vendor">Vendors</a> › ${esc(v.code)} ${esc(v.name)}</h2><span class="mute">${v.groups.length} group(s)</span></div>
@@ -485,6 +486,8 @@ V.vendor.after = (el) => {
   const d = V.vendor.d, code = V.vendor.code;
   if (!code) {
     $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'vendor-' + d.list[tr.dataset.i].code);
+    $$('[data-gput]', el).forEach((b) => b.onclick = () => { const sel = $(`[data-gv="${CSS.escape(b.dataset.gput)}"]`, el); if (!sel.value) return toast('Choose a vendor first');
+      busy(b, async () => { await api('vendor_group_assign', { group_id: b.dataset.gput, vendor_code: sel.value }); toast('Group put under ' + sel.value); render(); }); });
     $('[data-newv]', el).onclick = () => modal('New vendor', `<form id="fnv"><label for="vn">Vendor name</label><input id="vn" maxlength="80" required>
       <div style="margin-top:14px"><button type="submit">Create</button></div></form>`, (b) => {
       $('#fnv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { const r = await api('vendor_save', { name: $('#vn', b).value }); dlg.close(); toast('Vendor ' + r.code + ' created'); location.hash = 'vendor-' + r.code; }); };
