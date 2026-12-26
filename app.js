@@ -743,13 +743,20 @@ V.users = async () => {
   ${table([{ t: 'User', f: (r) => `<b>${esc(r.name || '')}</b> ${esc(r.email)}` }, { t: 'Role', f: (r) => r.role === 'owner' ? 'owner (admin)' : 'accountant' },
     { t: 'Status', f: (r) => r.active ? '<span class="good">active</span>' : '<span class="bad">blocked</span>' }, { t: 'Login codes', f: (r) => r.telegram_linked ? 'own Telegram' : '<span class="bad">to owner\'s Telegram</span>' },
     { t: 'Last login', f: (r) => ts(r.last_sign_in_at) }, { t: 'Last used', f: (r) => ts(r.last_seen) },
-    { t: '', f: (r) => r.role === 'owner' ? '' : `<div class="btns"><button class="ghost sm" data-u="${esc(r.email)}" data-a="${r.active ? 'block' : 'unblock'}">${r.active ? 'Block' : 'Unblock'}</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="link">Link Telegram</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="mfa">Unlink Telegram</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="pw">New password</button></div>` }], rows)}`;
+    { t: '', f: (r) => r.role === 'owner' ? `<div class="btns"><button class="ghost sm" data-u="${esc(r.email)}" data-a="edit" data-n="${esc(r.name || '')}" data-o="1">Edit name</button></div>` : `<div class="btns"><button class="ghost sm" data-u="${esc(r.email)}" data-a="edit" data-n="${esc(r.name || '')}">Edit</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="${r.active ? 'block' : 'unblock'}">${r.active ? 'Block' : 'Unblock'}</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="link">Link Telegram</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="mfa">Unlink Telegram</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="pw">New password</button></div>` }], rows)}`;
 };
 V.users.after = () => {
   $('#fu').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('user_create', { name: $('#un').value, email: $('#ue').value, temp_password: $('#up').value }); $('#up').value = ''; toast('Accountant login created'); render(); }); };
   $$('[data-u]').forEach((b) => b.onclick = () => {
     const email = b.dataset.u, a = b.dataset.a;
     if (a === 'link') return busy(b, async () => { const r = await api('user_update', { email, telegram_link: true }); linkInfo(r.link_code, email, r.bot); });
+    if (a === 'edit') return modal('Edit user', `<form id="fed"><label for="en">Name</label><input id="en" maxlength="80" value="${esc(b.dataset.n || '')}">
+      ${b.dataset.o ? '' : `<label for="ee" style="margin-top:12px;display:block">Email (login)</label><input id="ee" type="email" maxlength="120" value="${esc(email)}" required>
+      <p class="mute" style="font-size:13px">If you change the email, they log in with the new email and the same password. They are logged out now.</p>`}
+      <div style="margin-top:14px"><button type="submit">Save</button></div></form>`,
+      (bx) => { $('#fed', bx).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+        const ne = $('#ee', bx) ? $('#ee', bx).value.trim().toLowerCase() : '';
+        await api('user_update', { email, name: $('#en', bx).value, ...(ne && ne !== email ? { new_email: ne } : {}) }); dlg.close(); toast('Saved'); render(); }); }; });
     if (a === 'pw') return modal('New temporary password', `<form id="fpw"><label for="np2">Password for ${esc(email)}</label><input id="np2" type="password" minlength="12" autocomplete="new-password" required><div style="margin-top:14px"><button type="submit">Set</button></div></form>`,
       (bx) => { $('#fpw', bx).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('user_update', { email, temp_password: $('#np2', bx).value }); dlg.close(); toast('Password set'); }); }; });
     if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to confirm'; return; }
