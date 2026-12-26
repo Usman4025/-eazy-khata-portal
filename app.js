@@ -7,6 +7,7 @@ const KEY = 'sb_publishable_VqJ-X9edORuRVI5gRI6FsQ_KFqA3Z3_'; // public key: onl
 // run the server next to the database (Mumbai) so pages load fast
 const API = SB + '/functions/v1/ek-portal-api?forceFunctionRegion=ap-south-1';
 const REPORTS_API = SB + '/functions/v1/ek-portal-reports?forceFunctionRegion=ap-south-1';
+const MEDIA_API = SB + '/functions/v1/ek-media-worker?forceFunctionRegion=ap-south-1';
 const DEMO = !!window.DEMO_API;
 if (!DEMO && window.top !== window.self) { document.body.textContent = ''; return; } // never inside someone else's frame
 
@@ -65,7 +66,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(action === 'report' ? REPORTS_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -456,7 +457,7 @@ V.customers.after = () => {
 };
 
 V.vendor = async (arg) => {
-  const d = await api('vendors'); V.vendor.d = d; V.vendor.code = arg;
+  const [d, agentList] = await Promise.all([api('vendors'), ME?.role === 'owner' ? api('agents').catch(() => []) : Promise.resolve([])]); V.vendor.d = d; V.vendor.code = arg;
   if (!arg) {
     const total = d.list.reduce((x, v) => x + (Number(v.total_due_sar) || 0), 0);
     return `<div class="head"><h2>Vendors</h2><span class="mute">Each vendor is an umbrella over his WhatsApp groups · tap one to open</span></div>
@@ -466,9 +467,9 @@ V.vendor = async (arg) => {
     table([{ t: 'Vendor', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b>` }, { t: 'Groups', n: 1, f: (v) => v.groups.length },
       { t: 'Total due SAR', n: 1, f: (v) => v.with_statement ? `<b>${n0(v.total_due_sar)}</b> <span class="mute" style="font-size:12px">${dshow(v.total_date)}</span>` : '<span class="mute">no statement yet</span>' }], d.list,
       { click: 1, foot: ['Total', '', n0(total)] }) +
-    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">Choose the vendor next to a group and press "Put under". New WhatsApp groups appear here by themselves after the first message in them.</p>` +
+    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">Choose a vendor or a collection agent next to a group and press "Put under". New WhatsApp groups appear here by themselves after the first message in them.</p>` +
       table([{ t: 'Group', k: 'group_name' }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' },
-        { t: '', f: (g) => `<div class="btns noprint"><select data-gv="${esc(g.group_id)}" aria-label="Vendor for ${esc(g.group_name)}" style="min-width:180px"><option value="">Choose vendor…</option>${d.list.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</select><button class="ghost sm" data-gput="${esc(g.group_id)}">Put under</button></div>` }], d.unassigned) : '');
+        { t: '', f: (g) => `<div class="btns noprint"><select data-gv="${esc(g.group_id)}" aria-label="Vendor for ${esc(g.group_name)}" style="min-width:180px"><option value="">Move to…</option><optgroup label="Vendor">${d.list.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</optgroup>${agentList.length ? `<optgroup label="Collection agent">${agentList.map((a) => `<option value="${esc(a.code)}">${esc(a.code)} ${esc(a.name)}</option>`).join('')}</optgroup>` : ''}</select><button class="ghost sm" data-gput="${esc(g.group_id)}">Put under</button></div>` }], d.unassigned) : '');
   }
   const v = d.list.find((x) => x.code === arg); if (!v) return '<p class="bad">Vendor not found.</p>';
   return `<div class="head"><h2><a href="#vendor">Vendors</a> › ${esc(v.code)} ${esc(v.name)}</h2><span class="mute">${v.groups.length} group(s)</span></div>
@@ -487,7 +488,7 @@ V.vendor.after = (el) => {
   if (!code) {
     $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'vendor-' + d.list[tr.dataset.i].code);
     $$('[data-gput]', el).forEach((b) => b.onclick = () => { const sel = $(`[data-gv="${CSS.escape(b.dataset.gput)}"]`, el); if (!sel.value) return toast('Choose a vendor first');
-      busy(b, async () => { await api('vendor_group_assign', { group_id: b.dataset.gput, vendor_code: sel.value }); toast('Group put under ' + sel.value); render(); }); });
+      busy(b, async () => { if (sel.value.startsWith('A')) await api('group_move', { group_id: b.dataset.gput, to: 'agent', code: sel.value }); else await api('vendor_group_assign', { group_id: b.dataset.gput, vendor_code: sel.value }); toast('Group put under ' + sel.value); render(); }); });
     $('[data-newv]', el).onclick = () => modal('New vendor', `<form id="fnv"><label for="vn">Vendor name</label><input id="vn" maxlength="80" required>
       <div style="margin-top:14px"><button type="submit">Create</button></div></form>`, (b) => {
       $('#fnv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { const r = await api('vendor_save', { name: $('#vn', b).value }); dlg.close(); toast('Vendor ' + r.code + ' created'); location.hash = 'vendor-' + r.code; }); };
@@ -519,6 +520,7 @@ V.agent = async (arg) => {
     return `<div class="head"><h2>Agents</h2><span class="mute">Collection agents · tap one to see all details</span></div>
     <div class="kpis"><div><small>Collected since 22 Dec</small><strong>${n0(sum(list, 'collected_sar'))} SAR</strong></div><div><small>Collected today</small><strong>${n0(sum(list, 'today_sar'))} SAR</strong></div>
       <div class="y"><small>Cash with agents now</small><strong>${n0(sum(list, 'cash_in_hand_sar'))} SAR</strong></div></div>` +
+    (ME?.role === 'owner' ? `<div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-newa>+ New agent</button></div>` : '') +
     table([{ t: 'Agent', f: (a) => `<b>${esc(a.code)} ${esc(a.name)}</b>` }, { t: 'Today SAR', n: 1, f: (a) => n0(a.today_sar) }, { t: 'Collected SAR', n: 1, f: (a) => n0(a.collected_sar) },
       { t: 'Handed over SAR', n: 1, f: (a) => n0(a.handed_over_sar) }, { t: 'Cash in hand', n: 1, f: (a) => `<b>${n0(a.cash_in_hand_sar)}</b>`, c: (a) => Math.abs(a.cash_in_hand_sar) > 5 ? 'bad' : 'good' }], list,
       { click: 1, empty: 'No agents yet.', foot: ['Total', n0(sum(list, 'today_sar')), n0(sum(list, 'collected_sar')), n0(sum(list, 'handed_over_sar')), n0(sum(list, 'cash_in_hand_sar'))] });
@@ -538,7 +540,15 @@ V.agent = async (arg) => {
   <h3 style="margin:24px 0 10px">Agent group lines</h3><div class="row noprint" style="margin-bottom:10px"><div><label for="aq">Search</label><input id="aq"></div></div><div id="alines"></div>`;
 };
 V.agent.after = (el) => {
-  if (!V.agent.code) { $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'agent-' + V.agent.list[tr.dataset.i].code); return; }
+  if (!V.agent.code) {
+    $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'agent-' + V.agent.list[tr.dataset.i].code);
+    const na = $('[data-newa]', el); if (na) na.onclick = () => modal('New collection agent', `<form id="fna"><label for="an">Agent name</label><input id="an" maxlength="80" required>
+      <p class="mute" style="font-size:13px">Then put his WhatsApp group under him on the Vendors page (Groups not under a vendor → Move to → the agent).</p>
+      <div style="margin-top:14px"><button type="submit">Create</button></div></form>`, (b) => {
+      $('#fna', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { const r = await api('agent_save', { name: $('#an', b).value }); dlg.close(); toast('Agent ' + r.code + ' created'); render(); }); };
+    });
+    return;
+  }
   const d = V.agent.d;
   $('#fcr').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('cash_received', { agent: d.agent.code, date: $('#cd1').value, time: $('#ct1').value, amount: $('#ca1').value, note: $('#cn1').value }); toast('Saved'); render(); }); };
   $$('[data-del]').forEach((b) => b.onclick = () => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; } busy(b, async () => { await api('cash_received_delete', { id: b.dataset.del }); toast('Deleted'); render(); }); });
@@ -908,6 +918,40 @@ V.trash.after = (el) => $$('[data-rs]', el).forEach((b) => b.onclick = () => {
   if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to restore'; return; }
   busy(b, async () => { await api('trash_restore', { id: b.dataset.rs }); toast('Restored'); render(); });
 });
+// ---------- Private reader (owner): our own server reads receipts + voice notes ----------
+V.reader = async () => {
+  const d = await api('media_status');
+  const wait = (k) => Number((d.backlog.find((x) => x.kind === k) || {}).waiting || 0);
+  const done = (k, f = 'done') => Number((d.done.find((x) => x.kind === k) || {})[f] || 0);
+  const seen = d.last_seen ? new Date(d.last_seen) : null, online = seen && Date.now() - seen.getTime() < 5 * 60000;
+  const cmd = 'curl -fsSL https://usman4025.github.io/-eazy-khata-portal/media-worker/install.sh | bash';
+  return `<div class="head"><h2>Private reader</h2><span class="mute">Your own server reads receipt pictures and voice notes, so no outside AI company sees them</span></div>
+  <div class="kpis">
+    <div class="${online ? 'y' : ''}"><small>Your server</small><strong>${!d.paired ? 'not paired' : online ? 'online' : 'offline'}</strong><small>${seen ? 'last seen ' + ts(d.last_seen) : ''}</small></div>
+    <div><small>Pictures waiting</small><strong>${n0(wait('image'))}</strong><small>read by your server: ${n0(done('image'))} (${n0(done('image', 'done_24h'))} today)</small></div>
+    <div><small>Voice notes waiting</small><strong>${n0(wait('voice'))}</strong><small>read by your server: ${n0(done('voice'))} (${n0(done('voice', 'done_24h'))} today)</small></div>
+    <div><small>Outside reader (Groq)</small><strong>${d.groq_reader_on ? 'ON' : 'OFF'}</strong><small>${d.groq_reader_on ? 'pictures/voice still go to Groq' : 'only your server reads'}</small></div>
+  </div>
+  <div class="box"><h3 style="margin-top:0">1. Set up the server (once)</h3>
+    <p>On the new server's web console (logged in as root), type this one line and press Enter. It takes 15–30 minutes.</p>
+    <p><code style="word-break:break-all;font-size:15px">${esc(cmd)}</code> <button class="ghost sm" id="cpcmd">Copy</button></p>
+    <p class="mute" style="font-size:13px">It closes every incoming port (no SSH), turns on automatic security updates and runs the readers as a locked-down user. Nothing secret is in this line.</p></div>
+  <div class="box"><h3 style="margin-top:0">2. Pair it</h3>
+    <p>Make a pairing code, then type on the server: <code>ek-pair CODE</code>. The code works once, for 30 minutes.</p>
+    <div class="btns"><button id="mkcode">Make pairing code</button>${d.paired ? '<button class="ghost" id="unpair">Unpair server</button>' : ''}</div><div id="codebox"></div></div>
+  <div class="box"><h3 style="margin-top:0">3. Switch off the outside reader</h3>
+    <p>When your server shows <b>online</b> and the waiting numbers go down, switch Groq off so pictures and voice notes only go to your server.</p>
+    <div class="btns">${d.groq_reader_on ? `<button id="mode" data-m="local" ${online ? '' : 'disabled title="Pair your server first"'}>Use only my server</button>` : '<button class="ghost" id="mode" data-m="groq">Turn Groq back on</button>'}</div></div>
+  <p class="mute" style="font-size:13px">Unclear pictures (the amount could not be confirmed by the second reader) are marked for checking.</p>`;
+};
+V.reader.after = () => {
+  $('#cpcmd').onclick = async (e) => { try { await navigator.clipboard.writeText('curl -fsSL https://usman4025.github.io/-eazy-khata-portal/media-worker/install.sh | bash'); e.target.textContent = 'Copied'; } catch (_) { e.target.textContent = 'Select and copy'; } };
+  $('#mkcode').onclick = (e) => busy(e.target, async () => { const r = await api('media_pair_code');
+    $('#codebox').innerHTML = `<p style="margin-top:14px">Type on the server:</p><p><code style="font-size:24px;letter-spacing:2px">ek-pair ${esc(r.code)}</code></p><p class="mute" style="font-size:13px">Works once, for 30 minutes. Don't send it to anyone.</p>`; });
+  const u = $('#unpair'); if (u) u.onclick = () => { if (u.dataset.sure !== '1') { u.dataset.sure = '1'; u.textContent = 'Tap again to unpair'; return; } busy(u, async () => { await api('media_unpair'); toast('Server unpaired'); render(); }); };
+  const m = $('#mode'); if (m) m.onclick = () => busy(m, async () => { await api('media_mode', { mode: m.dataset.m }); toast(m.dataset.m === 'local' ? 'Only your server reads now' : 'Groq reader is on again'); render(); });
+};
+
 V.backups = async () => {
   const d = await api('backups'); V.backups.d = d;
   const ok = d.list.filter((x) => x.status === 'ok');
@@ -930,7 +974,7 @@ V.backups.after = (el) => {
 // ---------- router ----------
 async function render() {
   const [view, ...rest] = (location.hash.slice(1) || 'dashboard').split('-');
-  const adminView = ['reports', 'admin', 'users', 'logs', 'trash', 'backups'].includes(view);
+  const adminView = ['reports', 'admin', 'users', 'logs', 'trash', 'backups', 'reader'].includes(view);
   const key = V[view] && (!adminView || ME?.role === 'owner') ? view : 'dashboard', arg = decodeURIComponent(rest.join('-'));
   nav(); const main = $('#main');
   main.innerHTML = '<p class="loading">Loading…</p>';
