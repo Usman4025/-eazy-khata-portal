@@ -108,7 +108,7 @@ const VIEWS = [
   ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Statement groups'], ['vgroups', 'Vendor groups'], ['agent', 'Agents'],
   ['packages', 'Packages'], ['profit', 'Profit'], ['expenses', 'Expenses'], ['rates', 'Rates'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes'],
 ];
-const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups']];
+const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups'], ['reader', 'Private reader']];
 let badges = {};
 function nav() {
   let cur = (location.hash.slice(1) || 'dashboard').split('-')[0]; if (cur === 'vgroup') cur = 'vgroups';
@@ -1001,7 +1001,6 @@ V.reader = async () => {
   const wait = (k) => Number((d.backlog.find((x) => x.kind === k) || {}).waiting || 0);
   const done = (k, f = 'done') => Number((d.done.find((x) => x.kind === k) || {})[f] || 0);
   const seen = d.last_seen ? new Date(d.last_seen) : null, online = seen && Date.now() - seen.getTime() < 5 * 60000;
-  const cmd = 'curl -fsSL https://usman4025.github.io/-eazy-khata-portal/media-worker/install.sh | bash';
   return `<div class="head"><h2>Private reader</h2><span class="mute">Your own server reads receipt pictures and voice notes, so no outside AI company sees them</span></div>
   <div class="kpis">
     <div class="${online ? 'y' : ''}"><small>Your server</small><strong>${!d.paired ? 'not paired' : online ? 'online' : 'offline'}</strong><small>${seen ? 'last seen ' + ts(d.last_seen) : ''}</small></div>
@@ -1009,22 +1008,24 @@ V.reader = async () => {
     <div><small>Voice notes waiting</small><strong>${n0(wait('voice'))}</strong><small>read by your server: ${n0(done('voice'))} (${n0(done('voice', 'done_24h'))} today)</small></div>
     <div><small>Outside reader (Groq)</small><strong>${d.groq_reader_on ? 'ON' : 'OFF'}</strong><small>${d.groq_reader_on ? 'pictures/voice still go to Groq' : 'only your server reads'}</small></div>
   </div>
-  <div class="box"><h3 style="margin-top:0">1. Set up the server (once)</h3>
-    <p>On the new server's web console (logged in as root), type this one line and press Enter. It takes 15–30 minutes.</p>
-    <p><code style="word-break:break-all;font-size:15px">${esc(cmd)}</code> <button class="ghost sm" id="cpcmd">Copy</button></p>
-    <p class="mute" style="font-size:13px">It closes every incoming port (no SSH), turns on automatic security updates and runs the readers as a locked-down user. Nothing secret is in this line.</p></div>
-  <div class="box"><h3 style="margin-top:0">2. Pair it</h3>
-    <p>Make a pairing code, then type on the server: <code>ek-pair CODE</code>. The code works once, for 30 minutes.</p>
-    <div class="btns"><button id="mkcode">Make pairing code</button>${d.paired ? '<button class="ghost" id="unpair">Unpair server</button>' : ''}</div><div id="codebox"></div></div>
+  <div class="box"><h3 style="margin-top:0">1. Set-up code (once)</h3>
+    <p>Press the button. You get a short set-up text with a one-time code inside. Paste it in Hetzner's <b>Cloud config</b> box when you create the server, and the server sets itself up (15–30 minutes).</p>
+    <div class="btns"><button id="mkcode">Make set-up code</button>${d.paired ? '<button class="ghost" id="unpair">Unpair server</button>' : ''}</div><div id="codebox"></div>
+    <p class="mute" style="font-size:13px">The code works once, for 30 minutes, and only your server can then download the reader program. It closes every incoming port (no SSH), turns on automatic security updates and runs the readers as a locked-down user.</p></div>
   <div class="box"><h3 style="margin-top:0">3. Switch off the outside reader</h3>
     <p>When your server shows <b>online</b> and the waiting numbers go down, switch Groq off so pictures and voice notes only go to your server.</p>
     <div class="btns">${d.groq_reader_on ? `<button id="mode" data-m="local" ${online ? '' : 'disabled title="Pair your server first"'}>Use only my server</button>` : '<button class="ghost" id="mode" data-m="groq">Turn Groq back on</button>'}</div></div>
   <p class="mute" style="font-size:13px">Unclear pictures (the amount could not be confirmed by the second reader) are marked for checking.</p>`;
 };
 V.reader.after = () => {
-  $('#cpcmd').onclick = async (e) => { try { await navigator.clipboard.writeText('curl -fsSL https://usman4025.github.io/-eazy-khata-portal/media-worker/install.sh | bash'); e.target.textContent = 'Copied'; } catch (_) { e.target.textContent = 'Select and copy'; } };
   $('#mkcode').onclick = (e) => busy(e.target, async () => { const r = await api('media_pair_code');
-    $('#codebox').innerHTML = `<p style="margin-top:14px">Type on the server:</p><p><code style="font-size:24px;letter-spacing:2px">ek-pair ${esc(r.code)}</code></p><p class="mute" style="font-size:13px">Works once, for 30 minutes. Don't send it to anyone.</p>`; });
+    const url = 'https://npbuiplisvqommyrnina.supabase.co/functions/v1/ek-media-worker?install=' + r.code;
+    const cfg = '#!/bin/bash\ncurl -fsSL "' + url + '" | bash > /var/log/ek-setup.log 2>&1';
+    $('#codebox').innerHTML = `<p style="margin-top:14px"><b>Cloud config</b> text (paste it when creating the server):</p>
+      <pre style="white-space:pre-wrap;word-break:break-all;background:#f4f4f4;padding:10px;border-radius:8px;font-size:13px">${esc(cfg)}</pre>
+      <div class="btns"><button class="ghost sm" id="cpcfg">Copy</button></div>
+      <p class="mute" style="font-size:13px">Already have a server? In its web console type: <code style="word-break:break-all">curl -fsSL "${esc(url)}" | bash</code><br>Works once, for 30 minutes. Don't send it to anyone.</p>`;
+    $('#cpcfg').onclick = async (ev) => { try { await navigator.clipboard.writeText(cfg); ev.target.textContent = 'Copied'; } catch (_) { ev.target.textContent = 'Select and copy'; } }; });
   const u = $('#unpair'); if (u) u.onclick = () => { if (u.dataset.sure !== '1') { u.dataset.sure = '1'; u.textContent = 'Tap again to unpair'; return; } busy(u, async () => { await api('media_unpair'); toast('Server unpaired'); render(); }); };
   const m = $('#mode'); if (m) m.onclick = () => busy(m, async () => { await api('media_mode', { mode: m.dataset.m }); toast(m.dataset.m === 'local' ? 'Only your server reads now' : 'Groq reader is on again'); render(); });
 };
