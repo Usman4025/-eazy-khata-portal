@@ -102,7 +102,7 @@ const VIEWS = [
   ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Vendors'], ['agent', 'Agents'],
   ['packages', 'Packages'], ['profit', 'Profit'], ['expenses', 'Expenses'], ['rates', 'Rates'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes'],
 ];
-const ADMIN = [['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log']];
+const ADMIN = [['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups']];
 let badges = {};
 function nav() {
   const cur = (location.hash.slice(1) || 'dashboard').split('-')[0];
@@ -125,7 +125,8 @@ const V = {};
 // ---------- add / edit a transaction (used by dashboard, ledger, to-check) ----------
 let PACKAGES = null;
 async function needPackages() { if (!PACKAGES) PACKAGES = (await api('packages')).list.filter((p) => p.active); }
-async function addTx(code) {
+const isOwner = () => ME?.role === 'owner';
+async function addTx(code, kind) {
   await needCustomers(); await needPackages();
   modal('Add missing transaction', `
     <form id="ftx">
@@ -142,6 +143,7 @@ async function addTx(code) {
       <div style="margin-top:14px"><button type="submit">Add to ledger</button></div>
     </form>`, (b) => {
     const k = $('#tk', b); k.onchange = () => $$('[data-k]', b).forEach((d) => d.hidden = d.dataset.k !== k.value);
+    if (kind) { k.value = kind; k.onchange(); }
     $('#ftx', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
       await api('tx_add', { code: $('#tc', b).value, date: $('#td', b).value, time: $('#tt', b).value, kind: k.value, pkr: $('#tp', b).value, rate: $('#tr', b).value,
         package_id: $('#tpk', b).value, qty: $('#tq', b).value, price_sar: $('#tps', b).value, sar: $('#ts', b).value, text: $('#tx', b).value, reason: $('#tw', b).value });
@@ -163,7 +165,8 @@ async function editTx(tx) {
         <p class="mute" style="font-size:13px">Now: ${n0(tx.pkr)} PKR ÷ ${esc(tx.rate ?? 'no rate')} = ${n2(tx.sar)} SAR. A special rate changes only this line.</p>`}
       <label for="ew">Reason (the AI learns from it)</label><input id="ew" maxlength="300" required placeholder="e.g. customer wrote 864k but meant 864,000">
       <div class="btns" style="margin-top:14px"><button type="submit">Save change</button>${tx.ai_flag && tx.status !== 'review' ? '<button type="button" class="ghost" id="eok">It is correct</button>' : ''}
-        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : '<button type="button" class="ghost" id="evoid">Remove (not a transfer)</button>'}</div>
+        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : isOwner() ? '<button type="button" class="ghost" id="evoid">Remove (not a transfer)</button>' : ''}</div>
+      ${!isOwner() && tx.status !== 'void' ? '<p class="mute" style="font-size:13px">Only the admin can remove a transaction. If it is wrong, write the right amount, or tell the admin.</p>' : ''}
     </form>`, (b) => {
     const send = (extra) => busy(null, async () => {
       if (!$('#ew', b).value.trim()) return toast('Write the reason first');
@@ -246,7 +249,7 @@ V.ledger = async (arg) => {
   const opts = `<option value="V01" ${sel === 'V01' ? 'selected' : ''}>V01 Mohsin (vendor)</option>` + custOpts(sel);
   const top = `<div class="head"><h2>Ledger</h2><span class="mute">Every transaction with its own rate · running balance</span></div>
     <div class="row noprint" style="margin-bottom:16px"><div><label for="lsel">Customer or vendor</label><select id="lsel">${opts}</select></div>
-    <div class="btns">${sel !== 'V01' ? '<button class="y" data-share>Share</button><button class="ghost" data-add>+ Add</button><button class="ghost" data-rate>Change rate</button>' : ''}<button class="ghost" data-print>Print</button></div></div>`;
+    <div class="btns">${sel !== 'V01' ? '<button class="y" data-share>Share</button><button class="ghost" data-add>+ Add</button><button class="ghost" data-corr>+ Correction</button><button class="ghost" data-open>Correct opening due</button><button class="ghost" data-rate>Change rate</button>' : ''}<button class="ghost" data-print>Print</button></div></div>`;
   return top + `<div class="khata">${sel === 'V01' ? await vendorKhata('V01') : await customerKhata(sel)}</div>`;
 };
 V.ledger.after = (el) => {
@@ -256,6 +259,8 @@ V.ledger.after = (el) => {
   if ($('[data-share]', el)) $('[data-share]', el).onclick = () => shareStatement(code);
   if ($('[data-add]', el)) $('[data-add]', el).onclick = () => addTx(code);
   if ($('[data-rate]', el)) $('[data-rate]', el).onclick = () => changeRate(code);
+  if ($('[data-corr]', el)) $('[data-corr]', el).onclick = () => addTx(code, 'adjustment');
+  if ($('[data-open]', el)) $('[data-open]', el).onclick = () => openingDue(code);
   $$('[data-tx]', el).forEach((b) => b.onclick = () => editTx(V.ledger.tx[b.dataset.tx]));
   $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur));
 };
@@ -517,7 +522,7 @@ V.agent = async (arg) => {
   <h3 style="margin:24px 0 10px">Received entries</h3>
   ${table([{ t: 'Day', f: (r) => `${dshow(r.business_date)} ${esc(r.time || '')}` }, { t: 'SAR', n: 1, f: (r) => n0(r.amount) }, { t: 'Type', f: (r) => r.status === 'received' ? 'counted by accountant' : r.status },
     { t: 'By', f: (r) => esc(String(r.confirmed_by || '').replace('portal:', '')) }, { t: 'Note', k: 'note' },
-    { t: '', f: (r) => String(r.confirmed_by || '').startsWith('portal:') ? `<button class="ghost sm" data-del="${esc(r.id)}">Delete</button>` : '' }], d.received, { empty: 'No entries yet.' })}
+    { t: '', f: (r) => isOwner() && String(r.confirmed_by || '').startsWith('portal:') ? `<button class="ghost sm" data-del="${esc(r.id)}">Delete</button>` : '' }], d.received, { empty: 'No entries yet.' })}
   <h3 style="margin:24px 0 10px">Agent group lines</h3><div class="row noprint" style="margin-bottom:10px"><div><label for="aq">Search</label><input id="aq"></div></div><div id="alines"></div>`;
 };
 V.agent.after = (el) => {
@@ -648,7 +653,7 @@ V.expenses = async () => {
     <div><label for="exc">Category</label><select id="exc"><option>Salary</option><option>Rent</option><option>Transport</option><option>Food</option><option>Mobile & internet</option><option>Bank charges</option><option>Other</option></select></div>
     <div><label for="exa">Amount SAR</label><input id="exa" type="number" step="0.01" min="0.01" required></div><div style="flex-basis:220px"><label for="exn">Note</label><input id="exn" maxlength="300"></div><button type="submit">Add</button></form></div>
   ${table([{ t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Category', k: 'category' }, { t: 'Note', k: 'description' }, { t: 'SAR', n: 1, f: (r) => n2(r.amount) },
-    { t: 'By', f: (r) => esc(String(r.created_by || '').replace('portal:', '')) }, { t: '', f: (r) => String(r.created_by || '').startsWith('portal:') ? `<button class="ghost sm" data-del="${esc(r.id)}">Delete</button>` : '' }],
+    { t: 'By', f: (r) => esc(String(r.created_by || '').replace('portal:', '')) }, { t: '', f: (r) => isOwner() && String(r.created_by || '').startsWith('portal:') ? `<button class="ghost sm" data-del="${esc(r.id)}">Delete</button>` : '' }],
     rows, { empty: 'No expenses yet.', foot: ['Total', '', '', n2(sum(rows, 'amount')), '', ''] })}`;
 };
 V.expenses.after = () => {
@@ -774,10 +779,56 @@ V.account.after = () => {
     busy(e.submitter, async () => { if (!DEMO) await auth('user', { method: 'PUT', token: await token(), body: { password: pw } }); $('#np').value = ''; toast('Password changed'); }); };
 };
 
+async function openingDue(code) {
+  await needCustomers();
+  const c = CUSTOMERS.find((x) => x.code === code) || {};
+  modal(`Opening due · ${code} ${c.name || ''}`, `<form id="fod">
+    <p class="mute" style="margin-top:6px">The amount this customer owed when the books started (22 Dec). Changing it moves every balance after it. The old amount is kept in Changes and can be undone.</p>
+    <p>Now: <b>${n2(c.opening_balance)} SAR</b></p>
+    <label for="oda">Correct opening due (SAR)</label><input id="oda" type="number" step="0.01" required value="${esc(c.opening_balance ?? '')}">
+    <label for="odr">Reason</label><input id="odr" maxlength="300" required placeholder="e.g. team list showed 2,046 not 2,064">
+    <div style="margin-top:14px"><button type="submit">Save opening due</button></div></form>`, (b) => {
+    $('#fod', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+      await api('set_opening', { code, amount: $('#oda', b).value, reason: $('#odr', b).value }); CUSTOMERS = []; dlg.close(); toast('Opening due saved'); render(); }); };
+  });
+}
+
+// ---------- admin: kept deleted items + backups ----------
+V.trash = async () => {
+  const rows = await api('trash'); V.trash.rows = rows;
+  return `<div class="head"><h2>Deleted items</h2><span class="mute">Nothing is ever lost: everything removed from the system is kept here and can be put back</span></div>
+  ${table([{ t: 'Removed', f: (r) => ts(r.deleted_at) }, { t: 'What', f: (r) => esc(r.table_name.replace(/_/g, ' ')) }, { t: 'By', f: (r) => esc(String(r.deleted_by || '').replace('portal:', '')) },
+    { t: 'Data', f: (r) => `<span class="mute" style="font-size:12px">${esc(r.preview)}</span>` },
+    { t: '', f: (r) => r.restored_at ? `<span class="pill">restored ${esc(ts(r.restored_at))}</span>` : `<button class="ghost sm" data-rs="${esc(r.id)}">Restore</button>` }], rows,
+    { empty: 'Nothing has been removed.' })}`;
+};
+V.trash.after = (el) => $$('[data-rs]', el).forEach((b) => b.onclick = () => {
+  if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to restore'; return; }
+  busy(b, async () => { await api('trash_restore', { id: b.dataset.rs }); toast('Restored'); render(); });
+});
+V.backups = async () => {
+  const d = await api('backups'); V.backups.d = d;
+  const ok = d.list.filter((x) => x.status === 'ok');
+  return `<div class="head"><h2>Backups</h2><span class="mute">A full copy of the whole system is made every night at 03:17</span></div>
+  <div class="kpis"><div class="y"><small>Last backup</small><strong>${ok[0] ? ts(ok[0].created_at) : 'none yet'}</strong></div><div><small>Backups kept</small><strong>${ok.length}</strong></div>
+    <div><small>Encrypted + copy to Telegram</small><strong>${d.encrypted_ready ? 'yes' : 'not yet'}</strong></div></div>
+  ${d.encrypted_ready ? '' : '<div class="alert">Backups are saved in your private storage but are not encrypted yet and no copy goes to Telegram. Add a backup password as the secret <b>EK_BACKUP_KEY</b> in Supabase to turn both on.</div>'}
+  <p class="mute" style="font-size:13px">Supabase also keeps its own automatic daily backups of the whole database (Pro plan). Old backups are never deleted.</p>
+  <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-bnow>Make a backup now</button></div>
+  ${table([{ t: 'When', f: (r) => ts(r.created_at) }, { t: 'Tables', n: 1, k: 'tables' }, { t: 'Rows', n: 1, f: (r) => n0(r.rows) }, { t: 'Size', n: 1, f: (r) => r.size_bytes ? (r.size_bytes / 1e6).toFixed(1) + ' MB' : '' },
+    { t: 'Encrypted', f: (r) => r.encrypted ? 'yes' : 'no' }, { t: 'Telegram copy', f: (r) => r.sent_telegram ? 'yes' : 'no' },
+    { t: 'Status', f: (r) => r.status === 'ok' ? '<span class="good">ok</span>' : `<span class="bad">${esc(r.status)}: ${esc(r.note || '')}</span>` },
+    { t: '', f: (r) => r.status === 'ok' ? `<button class="ghost sm" data-bdl="${esc(r.id)}">Download</button>` : '' }], d.list, { empty: 'No backups yet.' })}`;
+};
+V.backups.after = (el) => {
+  $('[data-bnow]', el).onclick = (e) => busy(e.target, async () => { await api('backup_now'); toast('Backup started: it appears here in about a minute'); setTimeout(render, 60000); });
+  $$('[data-bdl]', el).forEach((b) => b.onclick = () => busy(b, async () => { const r = await api('backup_link', { id: b.dataset.bdl }); window.open(r.url, '_blank', 'noopener'); }));
+};
+
 // ---------- router ----------
 async function render() {
   const [view, ...rest] = (location.hash.slice(1) || 'dashboard').split('-');
-  const adminView = ['admin', 'users', 'logs'].includes(view);
+  const adminView = ['admin', 'users', 'logs', 'trash', 'backups'].includes(view);
   const key = V[view] && (!adminView || ME?.role === 'owner') ? view : 'dashboard', arg = decodeURIComponent(rest.join('-'));
   nav(); const main = $('#main');
   main.innerHTML = '<p class="loading">Loading…</p>';
