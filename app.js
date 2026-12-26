@@ -1,0 +1,798 @@
+// Eazy Khata accounts portal (front end). Talks only to Supabase Auth (login + 2-step code) and the ek-portal-api function.
+// No third-party scripts. The session lives in this tab only (sessionStorage) and ends after 20 minutes without use.
+(() => {
+'use strict';
+const SB = 'https://npbuiplisvqommyrnina.supabase.co';
+const KEY = 'sb_publishable_VqJ-X9edORuRVI5gRI6FsQ_KFqA3Z3_'; // public key: only allows login; all data is behind the portal API
+const API = SB + '/functions/v1/ek-portal-api';
+const DEMO = !!window.DEMO_API;
+if (!DEMO && window.top !== window.self) { document.body.textContent = ''; return; } // never inside someone else's frame
+
+// ---------- helpers ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const n0 = (v) => v == null || v === '' ? '' : Number(v).toLocaleString('en-US', { maximumFractionDigits: 0 });
+const n2 = (v) => v == null || v === '' ? '' : Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const d10 = (v) => v ? String(v).slice(0, 10) : '';
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dshow = (v) => { if (!v) return ''; const [, m, d] = d10(v).split('-'); return `${+d} ${MON[m - 1]}`; };
+const ts = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'Asia/Riyadh', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+const cls = (v) => Number(v) < 0 ? 'bad' : '';
+const sum = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+const riyadhNow = () => new Date(Date.now() + 3 * 3600e3);
+const today = () => riyadhNow().toISOString().slice(0, 10);
+const nowTime = () => riyadhNow().toISOString().slice(11, 16);
+let ME = null, CUSTOMERS = [];
+
+function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => el.hidden = true, 4000); }
+const dlg = $('#dlg');
+function modal(title, html, after) { $('#dlgT').textContent = title; $('#dlgB').innerHTML = html; dlg.showModal(); if (after) after($('#dlgB')); }
+$('#dlgX').onclick = () => dlg.close();
+const busy = async (btn, fn) => { if (btn) btn.disabled = true; try { return await fn(); } catch (e) { toast(e.message); } finally { if (btn) btn.disabled = false; } };
+
+// ---------- session (this tab only) ----------
+const SES = {
+  get() { try { return JSON.parse(sessionStorage.getItem('ek_s')); } catch { return null; } },
+  set(s) { try { sessionStorage.setItem('ek_s', JSON.stringify({ at: s.access_token, rt: s.refresh_token, exp: Date.now() + (s.expires_in || 3600) * 1000 })); } catch { /* private mode */ } SES.mem = s; },
+  clear() { try { sessionStorage.removeItem('ek_s'); } catch { } },
+};
+async function auth(path, { method = 'POST', body, token } = {}) {
+  const r = await fetch(SB + '/auth/v1/' + path, { method, headers: { apikey: KEY, 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.msg || j.error_description || j.message || 'login error');
+  return j;
+}
+async function token() {
+  const s = SES.get(); if (!s) return null;
+  if (s.exp - Date.now() < 60000) {
+    try { const n = await auth('token?grant_type=refresh_token', { body: { refresh_token: s.rt } }); SES.set(n); return n.access_token; }
+    catch { SES.clear(); return null; }
+  }
+  return s.at;
+}
+let lastUse = Date.now();
+['click', 'keydown', 'touchstart'].forEach((e) => addEventListener(e, () => { lastUse = Date.now(); }, { passive: true }));
+setInterval(() => { if (ME && Date.now() - lastUse > 20 * 60000) logout('Logged out after 20 minutes without use.'); }, 30000);
+
+async function api(action, body = {}) {
+  if (DEMO) return window.DEMO_API(action, body);
+  const t = await token();
+  if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
+  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
+  if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
+  if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
+  if (!j.ok) throw new Error(j.error || 'error');
+  return j.data;
+}
+
+// ---------- login + 2-step (code sent on Telegram) ----------
+const loginErr = (m) => { $('#loginErr').textContent = m || ''; };
+function showForm(id) { ['#f-login', '#f-code'].forEach((f) => $(f).hidden = f !== id); }
+function showLogin(msg) { ME = null; $('#app').hidden = true; $('#login').hidden = false; showForm('#f-login'); loginErr(msg); }
+async function startCode() {
+  $('#app').hidden = true; $('#login').hidden = false; showForm('#f-code'); $('#code').value = '';
+  try { const r = await api('otp_send'); $('#codeWhere').textContent = `We sent a 6-digit code to ${r.sent_to} from the Eazy Khata bot. It works for 5 minutes.`; }
+  catch (e) { loginErr(e.message); }
+  $('#code').focus();
+}
+$('#f-login').onsubmit = (e) => { e.preventDefault(); loginErr(); busy(e.submitter, async () => {
+  if (DEMO) { window.__demoIn = true; $('#pw').value = ''; showForm('#f-code'); $('#codeWhere').textContent = 'Demo: type any 6 digits.'; return; }
+  try { SES.set(await auth('token?grant_type=password', { body: { email: $('#em').value.trim(), password: $('#pw').value } })); }
+  catch { loginErr('Wrong email or password.'); return; } finally { $('#pw').value = ''; }
+  await startCode();
+}); };
+$('#f-code').onsubmit = (e) => { e.preventDefault(); loginErr(); busy(e.submitter, async () => {
+  if (DEMO) return showApp(true);
+  try { await api('otp_verify', { code: $('#code').value.trim() }); } catch (er) { loginErr(er.message === 'wrong code' ? 'Wrong code. Check Telegram and try again.' : er.message); return; }
+  showApp(true);
+}); };
+$('#resend').onclick = (e) => busy(e.target, () => startCode());
+async function logout(msg) {
+  const t = SES.get()?.at;
+  if (t && !DEMO) { await api('logout').catch(() => {}); auth('logout', { token: t }).catch(() => {}); }
+  SES.clear(); ME = null; showLogin(msg);
+}
+$('#logout').onclick = () => logout();
+
+// ---------- layout ----------
+const VIEWS = [
+  ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Vendors'], ['agent', 'Agents'],
+  ['packages', 'Packages'], ['profit', 'Profit'], ['expenses', 'Expenses'], ['rates', 'Rates'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes'],
+];
+const ADMIN = [['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log']];
+let badges = {};
+function nav() {
+  const cur = (location.hash.slice(1) || 'dashboard').split('-')[0];
+  const a = ([k, t]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${t}${badges[k] ? ` <span class="pill y">${badges[k]}</span>` : ''}</a>`;
+  $('#nav').innerHTML = VIEWS.map(a).join('') + (ME?.role === 'owner' ? '<span class="sep"></span>' + ADMIN.map(a).join('') : '') + '<span class="sep"></span>' + a(['account', 'Account']);
+}
+function table(cols, rows, opts = {}) {
+  if (!rows.length) return `<p class="mute">${opts.empty || 'Nothing yet.'}</p>`;
+  const th = cols.map((c) => `<th class="${c.n ? 'n' : ''}">${c.t}</th>`).join('');
+  const tr = rows.map((r, i) => `<tr class="${opts.click ? 'click ' : ''}${opts.rowCls ? opts.rowCls(r) : ''}" data-i="${i}">${cols.map((c) => `<td class="${c.n ? 'n' : ''} ${c.c ? c.c(r) : ''}">${c.f ? c.f(r) : esc(r[c.k])}</td>`).join('')}</tr>`).join('');
+  const foot = opts.foot ? `<tfoot><tr>${opts.foot.map((f, i) => `<td class="${cols[i]?.n ? 'n' : ''}"><b>${f ?? ''}</b></td>`).join('')}</tr></tfoot>` : '';
+  return `<div class="scroll"><table class="${opts.stack === false ? '' : 'stack'}"><thead><tr>${th}</tr></thead><tbody>${tr}</tbody>${foot}</table></div>`;
+}
+new MutationObserver(() => { for (const c of $$('.stack td:not([data-l])')) { let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; } })
+  .observe(document.body, { childList: true, subtree: true });
+const custOpts = (sel) => CUSTOMERS.map((c) => `<option value="${esc(c.code)}" ${c.code === sel ? 'selected' : ''}>${esc(c.code)} ${esc(c.name)}</option>`).join('');
+async function needCustomers() { if (!CUSTOMERS.length) CUSTOMERS = await api('customers'); }
+const V = {};
+
+// ---------- add / edit a transaction (used by dashboard, ledger, to-check) ----------
+let PACKAGES = null;
+async function needPackages() { if (!PACKAGES) PACKAGES = (await api('packages')).list.filter((p) => p.active); }
+async function addTx(code) {
+  await needCustomers(); await needPackages();
+  modal('Add missing transaction', `
+    <form id="ftx">
+      <label for="tc">Customer</label><select id="tc">${custOpts(code)}</select>
+      <div class="row"><div><label for="td">Date</label><input id="td" type="date" value="${today()}" required></div><div><label for="tt">Time</label><input id="tt" type="time" value="${nowTime()}" required></div></div>
+      <label for="tk">Type</label><select id="tk"><option value="transfer">Transfer (PKR)</option><option value="package">PK package</option><option value="adjustment">Adjustment (SAR)</option></select>
+      <div data-k="transfer"><div class="row"><div><label for="tp">PKR amount</label><input id="tp" type="number" min="1" inputmode="numeric"></div>
+        <div><label for="tr">Rate (empty = rate at that time)</label><input id="tr" type="number" step="0.01" inputmode="decimal"></div></div></div>
+      <div data-k="package" hidden><div class="row"><div><label for="tpk">Package</label><select id="tpk">${PACKAGES.map((p) => `<option value="${p.id}">${esc(p.label || p.name)}</option>`).join('')}</select></div>
+        <div><label for="tq">Quantity</label><input id="tq" type="number" min="1" value="1"></div><div><label for="tps">Price SAR (empty = plan)</label><input id="tps" type="number" step="0.01"></div></div></div>
+      <div data-k="adjustment" hidden><label for="ts">SAR (+ adds to due, - reduces)</label><input id="ts" type="number" step="0.01"></div>
+      <label for="tx">Details (account / what it was)</label><input id="tx" maxlength="200">
+      <label for="tw">Reason</label><input id="tw" maxlength="300" placeholder="e.g. customer sent picture only, not written in group" required>
+      <div style="margin-top:14px"><button type="submit">Add to ledger</button></div>
+    </form>`, (b) => {
+    const k = $('#tk', b); k.onchange = () => $$('[data-k]', b).forEach((d) => d.hidden = d.dataset.k !== k.value);
+    $('#ftx', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+      await api('tx_add', { code: $('#tc', b).value, date: $('#td', b).value, time: $('#tt', b).value, kind: k.value, pkr: $('#tp', b).value, rate: $('#tr', b).value,
+        package_id: $('#tpk', b).value, qty: $('#tq', b).value, price_sar: $('#tps', b).value, sar: $('#ts', b).value, text: $('#tx', b).value, reason: $('#tw', b).value });
+      dlg.close(); toast('Added to the ledger'); render();
+    }); };
+  });
+}
+async function editTx(tx) {
+  await needPackages();
+  const isPkg = tx.kind === 'package';
+  modal(`Fix line · ${dshow(tx.business_date)} ${tx.time || ''}`, `
+    <p style="margin-top:8px"><b>${esc(tx.text || '')}</b></p>
+    ${tx.ai_flag ? `<div class="alert">AI check: ${esc(tx.ai_flag)}${tx.ai_suggested_pkr ? ` · suggests <b>${n0(tx.ai_suggested_pkr)} PKR</b>` : ''}</div>` : ''}
+    <form id="fe">
+      ${isPkg ? `<div class="row"><div><label for="epk">Package</label><select id="epk"><option value="">choose…</option>${PACKAGES.map((p) => `<option value="${p.id}" ${p.id == tx.package_id ? 'selected' : ''}>${esc(p.label || p.name)}</option>`).join('')}</select></div>
+        <div><label for="eq">Qty</label><input id="eq" type="number" min="1" value="${esc(tx.qty || 1)}"></div><div><label for="eps">Price SAR (empty = plan)</label><input id="eps" type="number" step="0.01"></div></div>`
+      : `<div class="row"><div><label for="ep">PKR amount</label><input id="ep" type="number" min="1" value="${esc(tx.ai_suggested_pkr || tx.pkr || '')}"></div>
+        <div><label for="er">Special rate for this line</label><input id="er" type="number" step="0.01" placeholder="${esc(tx.rate || '')}"></div></div>
+        <p class="mute" style="font-size:13px">Now: ${n0(tx.pkr)} PKR ÷ ${esc(tx.rate ?? 'no rate')} = ${n2(tx.sar)} SAR. A special rate changes only this line.</p>`}
+      <label for="ew">Reason (the AI learns from it)</label><input id="ew" maxlength="300" required placeholder="e.g. customer wrote 864k but meant 864,000">
+      <div class="btns" style="margin-top:14px"><button type="submit">Save</button>
+        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : '<button type="button" class="ghost" id="evoid">Remove (not a transfer)</button>'}</div>
+    </form>`, (b) => {
+    const send = (extra) => busy(null, async () => {
+      if (!$('#ew', b).value.trim()) return toast('Write the reason first');
+      await api('tx_update', { id: tx.id, reason: $('#ew', b).value, ...extra }); dlg.close(); toast('Saved'); render();
+    });
+    $('#fe', b).onsubmit = (e) => { e.preventDefault(); send(isPkg ? { package_id: $('#epk', b).value, qty: $('#eq', b).value, price_sar: $('#eps', b).value }
+      : { pkr: $('#ep', b).value != tx.pkr ? $('#ep', b).value : '', rate: $('#er', b).value }); };
+    if ($('#evoid', b)) $('#evoid', b).onclick = () => send({ status: 'void' });
+    if ($('#erst', b)) $('#erst', b).onclick = () => send({ status: 'active' });
+  });
+}
+async function shareStatement(code) {
+  modal('Share statement', `
+    <form id="fs"><label for="sd">Day</label><input id="sd" type="date" value="${today()}" required>
+    <div style="margin-top:14px"><button type="submit">Make statement</button></div></form><div id="sout"></div>`, (b) => {
+    $('#fs', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+      const s = await api('statement', { code, date: $('#sd', b).value });
+      const bytes = Uint8Array.from(atob(s.pdf_b64), (c) => c.charCodeAt(0));
+      const file = new File([bytes], s.filename, { type: 'application/pdf' });
+      const url = URL.createObjectURL(file);
+      $('#sout', b).innerHTML = `<pre style="white-space:pre-wrap;background:var(--soft);padding:12px;border-radius:8px;font:14px/1.5 inherit">${esc(s.text)}</pre>
+        <div class="btns"><button id="shp" class="y">Share PDF</button><button id="shd" class="ghost">Download PDF</button>
+        <a class="pill" style="padding:10px 14px" href="https://wa.me/?text=${encodeURIComponent(s.text)}" target="_blank" rel="noopener">WhatsApp text</a><button id="shc" class="ghost">Copy text</button></div>`;
+      $('#shp', b).onclick = async () => {
+        try {
+          if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: s.filename, text: s.text.split('\n')[0] });
+          else await savePdf();
+        } catch { /* cancelled */ }
+      };
+      const savePdf = async () => {
+        const dl = window.claude && window.claude.use ? await window.claude.use('downloads').catch(() => null) : null;
+        if (dl) { try { await dl.save({ filename: s.filename, data: bytes }); toast('PDF saved'); } catch { toast('Download cancelled'); } return; }
+        const a = document.createElement('a'); a.href = url; a.download = s.filename; document.body.appendChild(a); a.click(); a.remove(); toast('PDF downloaded: send it from your files');
+      };
+      $('#shd', b).onclick = () => savePdf();
+      $('#shc', b).onclick = async () => { try { await navigator.clipboard.writeText(s.text); toast('Copied'); } catch { toast('Copy not allowed here'); } };
+    }); };
+  });
+}
+
+// ---------- views ----------
+V.dashboard = async () => {
+  const d = await api('dashboard'); const t = d.days[0] || {}, c = d.to_check || {};
+  badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0);
+  const chart = d.days.slice(0, 14).reverse(), max = Math.max(1, ...chart.map((r) => Math.abs(Number(r.net_profit_sar) || 0)));
+  return `<div class="head"><h2>${t.business_date ? 'Today ' + dshow(t.business_date) : 'Dashboard'}</h2>
+    <div class="btns noprint"><button class="y" data-add>+ Add missing transaction</button></div></div>
+  ${badges.check ? `<div class="alert"><b>${badges.check} line(s) to check</b>: ${n0(c.review)} package order(s) to choose, ${n0(c.flagged)} flagged by the AI check, ${n0(c.no_rate)} without rate. <a href="#check">Open To check</a></div>` : ''}
+  <div class="kpis">
+    <div class="y"><small>Market due (customers owe)</small><strong>${n0(d.market_due)} SAR</strong></div>
+    <div><small>Sale today</small><strong>${n0(t.sale_sar)} SAR</strong><span class="mute" style="font-size:13px">${n0(t.sale_pkr)} PKR</span></div>
+    <div><small>Collected today</small><strong>${n0(t.collected_sar)} SAR</strong></div>
+    <div><small>Vendor purchase</small><strong>${t.vendor_pkr == null ? '<span class="mute">not posted</span>' : n0(t.vendor_purchase_sar) + ' SAR'}</strong></div>
+    <div><small>Gross profit today</small><strong class="${cls(t.gross_profit_sar)}">${n0(t.gross_profit_sar)} SAR</strong></div>
+    <div><small>Owed to vendor</small><strong>${n0(t.vendor_balance_sar)} SAR</strong></div>
+    <div><small>Agent cash in hand</small><strong class="${Math.abs(t.agent_cash_sar) > 5 ? 'bad' : ''}">${n0(t.agent_cash_sar)} SAR</strong></div>
+    <div><small>Open questions</small><strong>${n0(d.open_questions)}</strong></div>
+  </div>
+  <div class="grid2"><div>
+    <h3 style="margin-bottom:10px">Day by day</h3>
+    ${table([{ t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Sale SAR', n: 1, f: (r) => n0(r.sale_sar) }, { t: 'Collected', n: 1, f: (r) => n0(r.collected_sar) },
+      { t: 'Vendor SAR', n: 1, f: (r) => n0(r.vendor_purchase_sar) }, { t: 'Expenses', n: 1, f: (r) => n0(r.expenses_sar) },
+      { t: 'Net profit', n: 1, f: (r) => n0(r.net_profit_sar), c: (r) => cls(r.net_profit_sar) }, { t: 'Market due', n: 1, f: (r) => n0(r.market_due_sar) }], d.days)}
+    <h3 style="margin:24px 0 10px">Net profit, last ${chart.length} days</h3>
+    ${chart.map((r) => `<div style="display:grid;grid-template-columns:5em minmax(0,1fr) 6em;gap:8px;align-items:center;font-size:14px;padding:3px 0"><span>${dshow(r.business_date)}</span><i style="display:block;height:14px;background:${Number(r.net_profit_sar) < 0 ? 'var(--bad)' : 'var(--ink)'};width:${Math.abs(Number(r.net_profit_sar) || 0) / max * 100}%"></i><span class="n" style="text-align:right">${n0(r.net_profit_sar)}</span></div>`).join('')}
+  </div><div>
+    <h3 style="margin-bottom:10px">Biggest dues</h3>
+    ${table([{ t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.customer)}<br><span class="mute">${esc(r.area || '')}</span>` }, { t: 'Due SAR', n: 1, f: (r) => n0(r.balance_due_sar) }], d.top, { click: 1 })}
+  </div></div>`;
+};
+V.dashboard.after = (el) => {
+  $('[data-add]', el).onclick = () => addTx();
+  $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'ledger-' + tr.querySelector('td').textContent.trim().split(' ')[0]);
+};
+
+V.ledger = async (arg) => {
+  await needCustomers();
+  const sel = arg || CUSTOMERS[0]?.code || 'V01';
+  const opts = `<option value="V01" ${sel === 'V01' ? 'selected' : ''}>V01 Mohsin (vendor)</option>` + custOpts(sel);
+  const top = `<div class="head"><h2>Ledger</h2><span class="mute">Every transaction with its own rate · running balance</span></div>
+    <div class="row noprint" style="margin-bottom:16px"><div><label for="lsel">Customer or vendor</label><select id="lsel">${opts}</select></div>
+    <div class="btns">${sel !== 'V01' ? '<button class="y" data-share>Share</button><button class="ghost" data-add>+ Add</button><button class="ghost" data-rate>Change rate</button>' : ''}<button class="ghost" data-print>Print</button></div></div>`;
+  return top + `<div class="khata">${sel === 'V01' ? await vendorKhata('V01') : await customerKhata(sel)}</div>`;
+};
+V.ledger.after = (el) => {
+  const s = $('#lsel', el), code = s.value;
+  s.onchange = () => location.hash = 'ledger-' + s.value;
+  $('[data-print]', el).onclick = () => { try { window.print(); } catch { } };
+  if ($('[data-share]', el)) $('[data-share]', el).onclick = () => shareStatement(code);
+  if ($('[data-add]', el)) $('[data-add]', el).onclick = () => addTx(code);
+  if ($('[data-rate]', el)) $('[data-rate]', el).onclick = () => changeRate(code);
+  $$('[data-tx]', el).forEach((b) => b.onclick = () => editTx(V.ledger.tx[b.dataset.tx]));
+  $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur));
+};
+
+function changeRate(code) {
+  modal('Change customer rate', `
+    <form id="fr"><div class="row"><div><label for="rr">New rate (PKR per SAR)</label><input id="rr" type="number" step="0.01" inputmode="decimal" required></div></div>
+    <div class="row"><div><label for="rd">From date</label><input id="rd" type="date" value="${today()}" required></div><div><label for="rt">From time</label><input id="rt" type="time" value="${nowTime()}" required></div></div>
+    <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="ra"> Also re-price transactions already in the ledger from that time</label>
+    <p class="mute" style="font-size:13px">Normally leave this off: the new rate is used for new transactions only, and old lines keep the rate they had. Lines with a special rate are never changed.</p>
+    <div style="margin-top:14px"><button type="submit">Save rate</button></div></form>`, (b) => {
+    $('#fr', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+      const r = await api('set_rate', { code, rate: $('#rr', b).value, from_date: $('#rd', b).value, from_time: $('#rt', b).value, apply_existing: $('#ra', b).checked });
+      dlg.close(); toast(`Rate saved${r.applied_to_existing_lines ? `, ${r.applied_to_existing_lines} line(s) re-priced` : ''}`); render();
+    }); };
+  });
+}
+function vendorRate(date, cur) {
+  modal(`Vendor rate · ${dshow(date)}`, `
+    <form id="fv"><label for="vr">Vendor rate (PKR per SAR)</label><input id="vr" type="number" step="0.01" value="${esc(cur || '')}" required>
+    <label for="vn">Note</label><input id="vn" maxlength="200" placeholder="why it is different">
+    <div class="btns" style="margin-top:14px"><button type="submit">Save</button><button type="button" class="ghost" id="vclr">Use the rate from his statement</button></div></form>`, (b) => {
+    $('#fv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('set_vendor_rate', { date, rate: $('#vr', b).value, note: $('#vn', b).value }); dlg.close(); toast('Vendor rate saved'); render(); }); };
+    $('#vclr', b).onclick = () => busy(null, async () => { await api('set_vendor_rate', { date, clear: true }); dlg.close(); toast('Back to statement rate'); render(); });
+  });
+}
+
+async function customerKhata(code) {
+  const d = await api('ledger', { code });
+  const c = d.info, lines = [], txs = [];
+  let bal = Number(c.opening_balance) || 0;
+  lines.push({ k: 'open', d: d.days[0]?.business_date, t: 'Opening due on 22 Dec (team list)', bal });
+  const rec = d.receipts.map((x) => ({ ...x, used: false }));
+  const dates = [...new Set([...d.days.map((x) => d10(x.business_date)), ...d.tx.map((x) => d10(x.business_date))])].sort();
+  for (const dk of dates) {
+    const day = d.days.find((x) => d10(x.business_date) === dk) || {};
+    const items = [
+      ...d.tx.filter((t) => d10(t.business_date) === dk).map((t) => ({ ...t, sortT: t.time })),
+      ...d.payments.filter((p) => d10(p.business_date) === dk).map((p) => ({ k: 'pay', time: p.time, sortT: p.time, sar: p.sar })),
+    ].sort((a, b) => String(a.sortT).localeCompare(String(b.sortT)));
+    let cnt = 0;
+    for (const it of items) {
+      if (it.k === 'pay') { bal -= Number(it.sar); lines.push({ k: 'pay', d: dk, time: it.time, t: 'Cash paid to agent A01', cr: Number(it.sar), bal }); continue; }
+      const live = it.status === 'active';
+      if (live && it.sar != null) bal += Number(it.sar);
+      if (live) cnt++;
+      const m = it.kind === 'transfer' && live ? rec.find((x) => !x.used && d10(x.business_date) === dk && Number(x.pkr) === Number(it.pkr)) : null;
+      if (m) m.used = true;
+      txs.push(it);
+      lines.push({ k: 'tx', d: dk, time: it.time, tx: it, i: txs.length - 1, ok: !!m, pkr: it.kind === 'transfer' ? it.pkr : null, rate: it.kind === 'transfer' ? it.rate : null, dr: live ? it.sar : null, bal });
+    }
+    if (day.business_date) { bal = Number(day.balance_sar); lines.push({ k: 'day', d: dk, t: `Day total · ${cnt} lines`, pkr: day.pkr, dr: day.sar, cr: day.paid_sar, bal }); }
+  }
+  V.ledger.tx = txs;
+  const sale = sum(lines.filter((l) => l.k === 'day'), 'dr'), paid = sum(lines.filter((l) => l.k === 'day'), 'cr');
+  const flagged = txs.filter((t) => t.status === 'active' && (t.ai_flag || (t.kind === 'transfer' && t.rate == null) || t.status === 'review')).length + txs.filter((t) => t.status === 'review').length;
+  const det = (l) => {
+    const pre = `<span class="lm">${dshow(l.d)}${l.time ? ' ' + esc(l.time) : ''} · </span>`;
+    if (l.k !== 'tx') return pre + (l.k === 'pay' ? esc(l.t) : `<b>${esc(l.t)}</b>`) + (l.k === 'day' && l.pkr ? `<span class="lm"><br>${n0(l.pkr)} PKR</span>` : '');
+    const t = l.tx;
+    let s = t.kind === 'package' ? `Package: ${t.package ? esc(t.package) + ' ×' + esc(t.qty) : '<span class="bad">choose package</span>'} <span class="mute">${esc(String(t.text || '').slice(0, 60))}</span>`
+      : t.kind === 'adjustment' ? `Adjustment: ${esc(t.text || t.note || '')}` : esc(String(t.text || '').replace(/\s+/g, ' ').slice(0, 80));
+    if (t.wallet) s += ` <span class="pill">${esc(t.wallet)}</span>`;
+    if (t.source === 'portal') s += ' <span class="pill">added</span>';
+    if (t.special_rate) s += ' <span class="pill y">special rate</span>';
+    if (t.edited_by && t.source !== 'portal') s += ' <span class="pill">fixed</span>';
+    if (l.ok) s += ' <span class="good" title="receipt picture read and matches">✓</span>';
+    if (t.kind === 'transfer' && t.rate == null && t.status === 'active') s += ' <span class="pill r">no rate</span>';
+    if (t.ai_flag && t.status === 'active' && !t.edited_by) s += `<br><span class="bad" style="font-size:13px">AI check: ${esc(t.ai_flag)}${t.ai_suggested_pkr ? ` (suggests ${n0(t.ai_suggested_pkr)})` : ''}</span>`;
+    if (t.note && t.edited_by) s += `<br><span class="mute" style="font-size:13px">${esc(t.note)}</span>`;
+    if (l.pkr) s += `<span class="lm"><br>${n0(l.pkr)} PKR ÷ ${esc(l.rate ?? '?')}</span>`;
+    return pre + s + ` <button class="ghost sm noprint" data-tx="${l.i}">Edit</button>`;
+  };
+  const hist = d.rates.slice(0, 5).map((r) => `${Number(r.rate_per_sar)} from ${ts(r.valid_from)}`).join(' · ');
+  return `<div class="box info">
+      <div><small class="mute">Customer</small><div><b>${esc(c.code)} ${esc(c.name)}</b></div></div>
+      <div><small class="mute">Area</small><div>${esc(c.area || '-')}</div></div>
+      <div><small class="mute">WhatsApp group</small><div>${esc(c.group_name || '-')}${c.participants ? ` · ${esc(c.participants)} members` : ''}</div></div>
+      <div><small class="mute">Rate now</small><div>${c.rate ? Number(c.rate) + ' PKR per SAR' : '<span class="bad">not set</span>'}</div></div>
+      <div style="grid-column:1/-1"><small class="mute">Rate history</small><div style="font-size:14px">${esc(hist || '-')}</div></div>
+      ${d.plan.length ? `<div style="grid-column:1/-1"><small class="mute">Package rate plan${d.plan[0]?.plan_name ? ': ' + esc(d.plan[0].plan_name) : ''}</small><div style="font-size:14px">${d.plan.map((p) => `${esc(p.label)} ${n2(p.price_sar)} SAR`).join(' · ')}</div></div>` : ''}
+    </div>
+    <div class="kpis"><div><small>Opening due 22 Dec</small><strong>${n0(c.opening_balance)} SAR</strong></div><div><small>Sale (Dr)</small><strong>${n0(sale)} SAR</strong></div>
+      <div><small>Paid (Cr)</small><strong>${n0(paid)} SAR</strong></div><div class="y"><small>Remaining due</small><strong>${n0(bal)} SAR</strong></div></div>
+    ${flagged ? `<div class="alert">${flagged} line(s) need a look (yellow). Tap <b>Edit</b> to fix the amount, set a special rate or remove a line that is not a transfer.</div>` : ''}` +
+    table([
+      { t: 'Date', f: (l) => l.k === 'day' || l.k === 'open' ? `<b>${dshow(l.d)}</b>` : dshow(l.d), c: () => 'ld' }, { t: 'Time', f: (l) => esc(l.time || ''), c: () => 'ld' },
+      { t: 'Details', f: det }, { t: 'PKR', n: 1, f: (l) => l.pkr ? (l.k === 'day' ? `<b>${n0(l.pkr)}</b>` : n0(l.pkr)) : '' },
+      { t: 'Rate', n: 1, f: (l) => l.rate ?? '' },
+      { t: 'Sale SAR (Dr)', n: 1, f: (l) => l.dr != null && l.dr !== '' ? (l.k === 'day' ? `<b>${n2(l.dr)}</b>` : n2(l.dr)) : '' },
+      { t: 'Paid SAR (Cr)', n: 1, f: (l) => l.cr ? (l.k === 'day' ? `<b>${n2(l.cr)}</b>` : n2(l.cr)) : '' },
+      { t: 'Balance SAR', n: 1, f: (l) => l.k === 'day' || l.k === 'open' ? `<b>${n2(l.bal)}</b>` : `<span class="mute">${n2(l.bal)}</span>` },
+    ], [...lines].reverse(), { stack: false, rowCls: (l) => l.k === 'day' || l.k === 'open' ? 'dayrow' : l.k === 'tx' && l.tx.status === 'void' ? 'void' : l.k === 'tx' && (l.tx.status === 'review' || (l.tx.ai_flag && !l.tx.edited_by) || (l.tx.kind === 'transfer' && l.tx.rate == null)) ? 'flag' : '',
+      foot: ['', '', 'Total', '', '', n2(sale), n2(paid), n2(bal)] }) +
+    `<p class="mute" style="font-size:13px">Newest on top. Each transfer: PKR ÷ the customer's rate at that moment = SAR. A later rate change does not change old lines. ✓ = receipt picture read and matches.</p>`;
+}
+
+async function vendorKhata(code) {
+  const v = await api('vendor_khata', { code });
+  if (v.statements_only) {
+    const rows = [...v.days].reverse();
+    return `<div class="box"><b>${esc(v.vendor.code)} ${esc(v.vendor.name)} · statements</b><div class="mute" style="font-size:14px">Balances read from the statements this vendor posts in his groups. Newest on top.</div></div>` +
+      table([{ t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Group', f: (r) => esc(r.group_name || '-') }, { t: 'Paid SAR', n: 1, f: (r) => r.paid_sar ? n2(r.paid_sar) : '' },
+        { t: 'Purchase PKR', n: 1, f: (r) => r.purchase_pkr ? n0(r.purchase_pkr) : '' }, { t: 'Rate', n: 1, f: (r) => r.vendor_rate ?? '' },
+        { t: 'Purchase SAR', n: 1, f: (r) => r.purchase_sar ? n2(r.purchase_sar) : '' }, { t: 'Balance SAR', n: 1, f: (r) => `<b>${n2(r.closing_sar)}</b>` }], rows,
+        { empty: 'No statement from this vendor has been read yet. When he posts a balance statement in his group it will show here.' });
+  }
+  const lines = [];
+  const start = d10(ME.ledger_start);
+  const prev = v.days.filter((x) => d10(x.business_date) < start).pop();
+  let bal = prev ? Number(prev.closing_sar) || 0 : 0;
+  lines.push({ k: 'open', d: start, t: 'Opening: we owe vendor (last statement before 22 Dec)', bal });
+  const dates = [...new Set([...v.transfers.map((t) => d10(t.business_date)), ...v.days.map((x) => d10(x.business_date)).filter((x) => x >= start)])].sort();
+  for (const dk of dates) {
+    const st = v.days.filter((x) => d10(x.business_date) === dk).pop();
+    const rr = v.rates.find((x) => d10(x.business_date) === dk) || {};
+    const rate = Number(rr.vendor_rate) || null;
+    if (st && Number(st.paid_sar)) { bal -= Number(st.paid_sar); lines.push({ k: 'pay', d: dk, t: 'Paid to vendor (his statement)', dr: Number(st.paid_sar), bal }); }
+    let pkrSum = 0, sarSum = 0, pkgSar = 0;
+    for (const t of v.transfers.filter((x) => d10(x.business_date) === dk)) {
+      let sar, txt;
+      if (t.kind === 'package') { sar = t.vendor_cost_pkr && rate ? Number(t.vendor_cost_pkr) * Number(t.qty) / rate : 0; pkgSar += sar; txt = `${t.code} ${t.name} · package ${t.package || ''} ×${t.qty}${t.vendor_cost_pkr ? '' : ' (no vendor cost set)'}`; }
+      else { sar = rate ? Number(t.pkr) / rate : 0; pkrSum += Number(t.pkr); txt = `${t.code} ${t.name} · ${String(t.text || '').replace(/\s+/g, ' ').slice(0, 50)}`; }
+      sarSum += sar; bal += sar;
+      lines.push({ k: 'tx', d: dk, time: t.time, t: txt, pkr: t.kind === 'transfer' ? t.pkr : null, rate, cr: sar, bal });
+    }
+    if (st && st.purchase_pkr != null) {
+      const stSar = Number(st.purchase_sar) + Number(st.package_sar || 0);
+      const adj = stSar - sarSum;
+      if (Math.abs(adj) > 0.5) { bal += adj; lines.push({ k: 'adj', d: dk, t: `Difference with his statement: he says ${n0(st.purchase_pkr)} PKR + package ${n0(st.package_sar)} SAR, our transfers ${n0(pkrSum)} PKR`, cr: adj, bal, warn: Math.abs(adj) > 50 }); }
+      if (st.closing_sar != null && Math.abs(Number(st.closing_sar) - bal) > 1) { lines.push({ k: 'adj', d: dk, t: `His closing balance ${n0(st.closing_sar)} SAR (difference ${n0(Number(st.closing_sar) - bal)})`, bal, warn: 1 }); bal = Number(st.closing_sar); }
+      lines.push({ k: 'day', d: dk, t: `Day total · statement ${st.time || ''}`, pkr: st.purchase_pkr, rate, dr: Number(st.paid_sar) || null, cr: stSar, bal, vr: dk, cur: rate, ovr: rr.override_rate });
+    } else lines.push({ k: 'day', d: dk, t: 'Day total so far · statement not posted yet', pkr: pkrSum, rate, cr: sarSum, bal, vr: dk, cur: rate, ovr: rr.override_rate });
+  }
+  const pur = sum(lines.filter((l) => l.k === 'day'), 'cr'), paid = sum(lines.filter((l) => l.k === 'day'), 'dr');
+  return `<div class="box"><b>V01 Mohsin · Rates and payments</b><div class="mute" style="font-size:14px">Every customer transfer at the vendor's rate that day = SAR we owe him. Packages at the vendor cost set in Packages. Day totals come from his statement. Tap the rate on a day total to change the vendor rate.</div></div>
+    <div class="kpis"><div><small>Opening (we owe)</small><strong>${n0(lines[0].bal)} SAR</strong></div><div><small>Purchase (Cr)</small><strong>${n0(pur)} SAR</strong></div><div><small>Paid (Dr)</small><strong>${n0(paid)} SAR</strong></div>
+      <div class="y"><small>We owe vendor now</small><strong>${n0(bal)} SAR</strong></div></div>` +
+    table([
+      { t: 'Date', f: (l) => l.k === 'day' || l.k === 'open' ? `<b>${dshow(l.d)}</b>` : dshow(l.d), c: () => 'ld' }, { t: 'Time', f: (l) => esc(l.time || ''), c: () => 'ld' },
+      { t: 'Details', f: (l) => `<span class="lm">${dshow(l.d)}${l.time ? ' ' + esc(l.time) : ''} · </span>` + (l.k === 'day' || l.k === 'open' ? `<b>${esc(l.t)}</b>` : l.warn ? `<span class="bad">${esc(l.t)}</span>` : l.k === 'adj' ? `<span class="mute">${esc(l.t)}</span>` : esc(l.t))
+          + (l.vr ? ` <button class="ghost sm noprint" data-vrate="${l.vr}" data-cur="${esc(l.cur ?? '')}">Rate ${esc(l.cur ?? '?')}${l.ovr ? ' (edited)' : ''}</button>` : '') + (l.pkr ? `<span class="lm"><br>${n0(l.pkr)} PKR ÷ ${esc(l.rate ?? '?')}</span>` : '') },
+      { t: 'PKR', n: 1, f: (l) => l.pkr ? (l.k === 'day' ? `<b>${n0(l.pkr)}</b>` : n0(l.pkr)) : '' }, { t: 'Rate', n: 1, f: (l) => l.k === 'tx' || l.k === 'day' ? (l.rate ?? '') : '' },
+      { t: 'Paid SAR (Dr)', n: 1, f: (l) => l.dr ? (l.k === 'day' ? `<b>${n2(l.dr)}</b>` : n2(l.dr)) : '' },
+      { t: 'Purchase SAR (Cr)', n: 1, f: (l) => l.cr ? (l.k === 'day' ? `<b>${n2(l.cr)}</b>` : n2(l.cr)) : '' },
+      { t: 'Balance SAR', n: 1, f: (l) => l.k === 'day' || l.k === 'open' ? `<b>${n2(l.bal)}</b>` : `<span class="mute">${n2(l.bal)}</span>` },
+    ], [...lines].reverse(), { stack: false, rowCls: (l) => l.k === 'day' || l.k === 'open' ? 'dayrow' : l.warn ? 'flag' : '', foot: ['', '', 'Total', '', '', n2(paid), n2(pur), n2(bal)] });
+}
+
+V.check = async () => {
+  const rows = await api('to_check');
+  V.check.rows = rows;
+  return `<div class="head"><h2>To check</h2><span class="mute">Package orders to choose, lines the AI check flagged, transfers without rate</span></div>
+  <div class="btns noprint" style="margin-bottom:14px"><button class="y" data-add>+ Add missing transaction</button></div>
+  ${table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name)}` },
+    { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
+    { t: 'Why', f: (r) => r.status === 'review' ? 'Package order: choose package' : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
+    { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}`;
+};
+V.check.after = (el) => {
+  $('[data-add]', el).onclick = () => addTx();
+  $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
+};
+
+V.customers = async () => {
+  CUSTOMERS = await api('customers');
+  const areas = [...new Set(CUSTOMERS.map((c) => c.area).filter(Boolean))].sort();
+  return `<div class="head"><h2>Customers</h2><span class="mute">${CUSTOMERS.length} customers · tap one for the ledger</span></div>
+  <div class="row noprint" style="margin-bottom:14px"><div><label for="cq">Search</label><input id="cq" placeholder="Code or name"></div>
+    <div><label for="ca">Area</label><select id="ca"><option value="">All areas</option>${areas.map((a) => `<option>${esc(a)}</option>`).join('')}</select></div>
+    <div><label for="cd">Show</label><select id="cd"><option value="">All customers</option><option value="due">Only with due</option></select></div></div><div id="clist"></div>`;
+};
+V.customers.after = () => {
+  const draw = () => {
+    const q = $('#cq').value.trim().toLowerCase(), a = $('#ca').value, due = $('#cd').value;
+    const rows = CUSTOMERS.filter((c) => (!q || (c.code + ' ' + c.name).toLowerCase().includes(q)) && (!a || c.area === a) && (!due || Number(c.balance_due_sar) > 0.5));
+    $('#clist').innerHTML = table([{ t: 'Code', k: 'code' }, { t: 'Customer', k: 'name' }, { t: 'Area', k: 'area' }, { t: 'Rate now', n: 1, f: (r) => r.rate ? Number(r.rate) : '<span class="bad">none</span>' },
+      { t: 'Opening 22 Dec', n: 1, f: (r) => n0(r.opening_balance) }, { t: 'Sale SAR', n: 1, f: (r) => n0(r.total_sar) }, { t: 'Paid SAR', n: 1, f: (r) => n0(r.total_paid_sar) },
+      { t: 'Due SAR', n: 1, f: (r) => `<b>${n0(r.balance_due_sar)}</b>`, c: (r) => cls(r.balance_due_sar) }], rows,
+      { click: 1, foot: ['', 'Total', '', '', n0(sum(rows, 'opening_balance')), n0(sum(rows, 'total_sar')), n0(sum(rows, 'total_paid_sar')), n0(sum(rows, 'balance_due_sar'))] });
+    $$('#clist tr.click').forEach((tr) => tr.onclick = () => location.hash = 'ledger-' + rows[tr.dataset.i].code);
+  };
+  ['cq', 'ca', 'cd'].forEach((i) => $('#' + i).oninput = draw); draw();
+};
+
+V.vendor = async (arg) => {
+  const d = await api('vendors'); V.vendor.d = d; V.vendor.code = arg;
+  if (!arg) {
+    const total = d.list.reduce((x, v) => x + (Number(v.total_due_sar) || 0), 0);
+    return `<div class="head"><h2>Vendors</h2><span class="mute">Each vendor is an umbrella over his WhatsApp groups · tap one to open</span></div>
+    <div class="kpis"><div class="y"><small>We owe all vendors</small><strong>${n0(total)} SAR</strong></div><div><small>Vendors</small><strong>${d.list.length}</strong></div>
+      <div><small>Groups not under a vendor</small><strong>${d.unassigned.length}</strong></div></div>
+    <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-newv>+ New vendor</button></div>` +
+    table([{ t: 'Vendor', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b>` }, { t: 'Groups', n: 1, f: (v) => v.groups.length },
+      { t: 'Total due SAR', n: 1, f: (v) => v.with_statement ? `<b>${n0(v.total_due_sar)}</b> <span class="mute" style="font-size:12px">${dshow(v.total_date)}</span>` : '<span class="mute">no statement yet</span>' }], d.list,
+      { click: 1, foot: ['Total', '', n0(total)] }) +
+    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">Open a vendor and use "Add group" to put these under him.</p>` +
+      table([{ t: 'Group', k: 'group_name' }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' }], d.unassigned) : '');
+  }
+  const v = d.list.find((x) => x.code === arg); if (!v) return '<p class="bad">Vendor not found.</p>';
+  return `<div class="head"><h2><a href="#vendor">Vendors</a> › ${esc(v.code)} ${esc(v.name)}</h2><span class="mute">${v.groups.length} group(s)</span></div>
+    <div class="kpis"><div class="y"><small>Total due · his statement ${v.total_date ? dshow(v.total_date) : ''}</small><strong>${v.with_statement ? n0(v.total_due_sar) + ' SAR' : '-'}</strong></div>
+      <div><small>Groups under him</small><strong>${v.groups.length}</strong></div></div>
+    <p class="mute" style="font-size:13px">The vendor's own statement is the total of all his groups together.</p>
+    <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-addg>+ Add group</button><button class="ghost" data-renv>Rename</button></div>` +
+    table([{ t: 'WhatsApp group', f: (g) => esc(g.group_name) + (g.posts_statement ? ' <span class="pill y">statement group</span>' : '') }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' },
+      { t: 'Messages 24h', n: 1, f: (g) => g.msgs_24h ?? 0 }, { t: 'Last statement', f: (g) => g.statement_date ? dshow(g.statement_date) : '<span class="mute">-</span>' },
+      { t: '', f: (g) => `<button class="ghost sm noprint" data-rmg="${esc(g.group_id)}">Remove</button>` }], v.groups,
+      { empty: 'No group under this vendor yet. Tap "+ Add group".', foot: ['Total due (his statement)', '', '', v.with_statement ? n0(v.total_due_sar) + ' SAR' : '-', ''] }) +
+    `<h3 style="margin:24px 0 10px">Ledger</h3><div class="khata">${await vendorKhata(v.code)}</div>`;
+};
+V.vendor.after = (el) => {
+  const d = V.vendor.d, code = V.vendor.code;
+  if (!code) {
+    $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'vendor-' + d.list[tr.dataset.i].code);
+    $('[data-newv]', el).onclick = () => modal('New vendor', `<form id="fnv"><label for="vn">Vendor name</label><input id="vn" maxlength="80" required>
+      <div style="margin-top:14px"><button type="submit">Create</button></div></form>`, (b) => {
+      $('#fnv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { const r = await api('vendor_save', { name: $('#vn', b).value }); dlg.close(); toast('Vendor ' + r.code + ' created'); location.hash = 'vendor-' + r.code; }); };
+    });
+    return;
+  }
+  $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur));
+  $$('[data-rmg]', el).forEach((b) => b.onclick = () => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; }
+    busy(b, async () => { await api('vendor_group_assign', { group_id: b.dataset.rmg, vendor_code: null }); toast('Group removed (you can undo in Changes)'); render(); }); });
+  $('[data-renv]', el).onclick = () => modal('Rename vendor', `<form id="frv"><label for="vn2">Name</label><input id="vn2" maxlength="80" required value="${esc(d.list.find((x) => x.code === code).name)}">
+    <div style="margin-top:14px"><button type="submit">Save</button></div></form>`, (b) => {
+    $('#frv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('vendor_save', { code, name: $('#vn2', b).value }); dlg.close(); toast('Saved'); render(); }); };
+  });
+  $('[data-addg]', el).onclick = () => {
+    const others = [...d.unassigned, ...d.list.filter((x) => x.code !== code).flatMap((x) => x.groups.map((g) => ({ ...g, from: x.code + ' ' + x.name })))];
+    modal('Add group under this vendor', others.length ? `<form id="fag"><label for="gsel">WhatsApp group</label><select id="gsel">${others.map((g) =>
+      `<option value="${esc(g.group_id)}">${esc(g.group_name)}${g.from ? ' (now under ' + esc(g.from) + ')' : ''}</option>`).join('')}</select>
+      <div style="margin-top:14px"><button type="submit">Add</button></div></form>` : '<p class="mute">All groups are already under a vendor.</p>', (b) => {
+      if (!$('#fag', b)) return;
+      $('#fag', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('vendor_group_assign', { group_id: $('#gsel', b).value, vendor_code: code }); dlg.close(); toast('Group added'); render(); }); };
+    });
+  };
+};
+
+V.agent = async (arg) => {
+  V.agent.code = arg;
+  if (!arg) {
+    const list = await api('agents'); V.agent.list = list;
+    return `<div class="head"><h2>Agents</h2><span class="mute">Collection agents · tap one to see all details</span></div>
+    <div class="kpis"><div><small>Collected since 22 Dec</small><strong>${n0(sum(list, 'collected_sar'))} SAR</strong></div><div><small>Collected today</small><strong>${n0(sum(list, 'today_sar'))} SAR</strong></div>
+      <div class="y"><small>Cash with agents now</small><strong>${n0(sum(list, 'cash_in_hand_sar'))} SAR</strong></div></div>` +
+    table([{ t: 'Agent', f: (a) => `<b>${esc(a.code)} ${esc(a.name)}</b>` }, { t: 'Today SAR', n: 1, f: (a) => n0(a.today_sar) }, { t: 'Collected SAR', n: 1, f: (a) => n0(a.collected_sar) },
+      { t: 'Handed over SAR', n: 1, f: (a) => n0(a.handed_over_sar) }, { t: 'Cash in hand', n: 1, f: (a) => `<b>${n0(a.cash_in_hand_sar)}</b>`, c: (a) => Math.abs(a.cash_in_hand_sar) > 5 ? 'bad' : 'good' }], list,
+      { click: 1, empty: 'No agents yet.', foot: ['Total', n0(sum(list, 'today_sar')), n0(sum(list, 'collected_sar')), n0(sum(list, 'handed_over_sar')), n0(sum(list, 'cash_in_hand_sar'))] });
+  }
+  const d = await api('agent', { code: arg }); V.agent.d = d;
+  return `<div class="head"><h2><a href="#agent">Agents</a> › ${esc(d.agent.code)} ${esc(d.agent.name)}</h2><span class="mute">should hold 0 at day end · newest on top</span></div>
+  <div class="box noprint"><h3>Cash received from the agent</h3><p class="mute" style="font-size:14px;margin:4px 0 0">What you counted is the official handover for that day (it replaces what the agent wrote).</p>
+    <form id="fcr" class="row"><div><label for="cd1">Date</label><input id="cd1" type="date" value="${today()}" required></div><div><label for="ct1">Time</label><input id="ct1" type="time" value="${nowTime()}"></div>
+    <div><label for="ca1">Amount SAR</label><input id="ca1" type="number" step="0.01" min="0.01" required></div><div style="flex-basis:220px"><label for="cn1">Note</label><input id="cn1" maxlength="200" placeholder="e.g. received by Kashif"></div><button type="submit">Save</button></form></div>
+  ${table([{ t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Payments', n: 1, k: 'payments' }, { t: 'Collected SAR', n: 1, f: (r) => n0(r.collected_sar) },
+    { t: 'Agent wrote handover', n: 1, f: (r) => n0(r.agent_posted_sar) }, { t: 'You received', n: 1, f: (r) => r.received_sar == null ? '<span class="mute">-</span>' : n0(r.received_sar) },
+    { t: 'Cash in hand', n: 1, f: (r) => `<b>${n0(r.cash_in_hand_sar)}</b>`, c: (r) => Math.abs(r.cash_in_hand_sar) > 5 ? 'bad' : 'good' }], d.days)}
+  <h3 style="margin:24px 0 10px">Received entries</h3>
+  ${table([{ t: 'Day', f: (r) => `${dshow(r.business_date)} ${esc(r.time || '')}` }, { t: 'SAR', n: 1, f: (r) => n0(r.amount) }, { t: 'Type', f: (r) => r.status === 'received' ? 'counted by accountant' : r.status },
+    { t: 'By', f: (r) => esc(String(r.confirmed_by || '').replace('portal:', '')) }, { t: 'Note', k: 'note' },
+    { t: '', f: (r) => String(r.confirmed_by || '').startsWith('portal:') ? `<button class="ghost sm" data-del="${esc(r.id)}">Delete</button>` : '' }], d.received, { empty: 'No entries yet.' })}
+  <h3 style="margin:24px 0 10px">Agent group lines</h3><div class="row noprint" style="margin-bottom:10px"><div><label for="aq">Search</label><input id="aq"></div></div><div id="alines"></div>`;
+};
+V.agent.after = (el) => {
+  if (!V.agent.code) { $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'agent-' + V.agent.list[tr.dataset.i].code); return; }
+  const d = V.agent.d;
+  $('#fcr').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('cash_received', { agent: d.agent.code, date: $('#cd1').value, time: $('#ct1').value, amount: $('#ca1').value, note: $('#cn1').value }); toast('Saved'); render(); }); };
+  $$('[data-del]').forEach((b) => b.onclick = () => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; } busy(b, async () => { await api('cash_received_delete', { id: b.dataset.del }); toast('Deleted'); render(); }); });
+  const draw = () => { const q = $('#aq').value.trim().toLowerCase(); const rows = d.lines.filter((r) => !q || `${r.name} ${r.code} ${r.customer_name}`.toLowerCase().includes(q));
+    $('#alines').innerHTML = table([{ t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Time', k: 'time' }, { t: 'Type', f: (r) => ({ collected: 'paid', due: 'due posted', handover: 'handover' }[r.line_type] || r.line_type) },
+      { t: 'Name', k: 'name' }, { t: 'Customer', f: (r) => r.code ? `${esc(r.code)} ${esc(r.customer_name)}` : (r.line_type === 'collected' ? '<span class="bad">not matched</span>' : '') }, { t: 'SAR', n: 1, f: (r) => n0(r.sar) }], rows.slice(0, 300)); };
+  $('#aq').oninput = draw; draw();
+};
+
+// ----- packages: 1) categories + products  2) rate plans (customer SAR / vendor PKR) with all products, assigned to customers or vendors -----
+V.packages = async (arg) => {
+  const d = await api('packages'); V.packages.d = d; V.packages.arg = arg; PACKAGES = d.list.filter((p) => p.active);
+  const tabs = `<div class="btns noprint" style="margin-bottom:14px"><a class="pill ${!arg ? 'y' : ''}" href="#packages" style="padding:8px 14px">1 · Categories & products</a>
+    <a class="pill ${arg && arg !== 'products' ? 'y' : ''}" href="#packages-plans" style="padding:8px 14px">2 · Rate plans</a></div>`;
+  const vname = (c) => { const v = d.vendors.find((x) => x.code === c); return v ? `${v.code} ${v.name}` : c; };
+  if (!arg) {
+    const cats = d.categories;
+    return `<div class="head"><h2>PK packages</h2><span class="mute">First make categories, then add products under them. Prices are set in rate plans.</span></div>${tabs}
+    <div class="box noprint"><h3>New category</h3><form id="fcat" class="row"><div style="flex-basis:220px"><label for="cnm">Category name</label><input id="cnm" maxlength="60" placeholder="e.g. Jazz monthly" required></div><button type="submit">Add category</button></form></div>
+    <div class="box noprint"><h3>Add or change a product</h3>
+      ${cats.length ? `<form id="fpk" class="row"><input type="hidden" id="pid">
+        <div><label for="pct">Category</label><select id="pct">${cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+        <div style="flex-basis:200px"><label for="pnm">Product name</label><input id="pnm" maxlength="80" placeholder="e.g. 200GB 30 days" required></div>
+        <div><label for="pvd">Supplied by</label><select id="pvd">${d.vendors.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</select></div>
+        <div style="flex-basis:200px"><label for="pdt">Details</label><input id="pdt" maxlength="200"></div><button type="submit">Save product</button></form>`
+      : '<p class="mute">Add a category first.</p>'}</div>
+    ${cats.length ? cats.map((c) => { const items = d.list.filter((p) => p.category_id === c.id);
+      return `<h3 style="margin:20px 0 8px">${esc(c.name)} <span class="mute" style="font-size:14px">· ${items.length} product(s)</span> <button class="ghost sm noprint" data-cre="${c.id}">Rename</button></h3>` +
+        table([{ t: 'Product', k: 'name' }, { t: 'Details', k: 'details' }, { t: 'Supplied by', f: (r) => esc(vname(r.vendor_code)) }, { t: 'Active', f: (r) => r.active ? 'yes' : '<span class="mute">no</span>' },
+          { t: '', f: (r) => `<button class="ghost sm noprint" data-pe="${r.id}">Edit</button> <button class="ghost sm noprint" data-pa="${r.id}">${r.active ? 'Stop' : 'Start'}</button>` }], items, { empty: 'No products in this category yet.' }); }).join('')
+      : '<p class="mute">No categories yet. Start with "New category" above.</p>'}
+    ${d.list.filter((p) => !p.category_id).length ? '<h3 style="margin:20px 0 8px">Without category</h3>' + table([{ t: 'Product', f: (r) => esc(r.label) }, { t: '', f: (r) => `<button class="ghost sm" data-pe="${r.id}">Edit</button>` }], d.list.filter((p) => !p.category_id)) : ''}`;
+  }
+  if (arg === 'plans') {
+    const row = (kind) => table([{ t: 'Rate plan', f: (r) => `<b>${esc(r.name)}</b>${r.active ? '' : ' <span class="pill">stopped</span>'}` },
+      { t: 'Products priced', n: 1, f: (r) => d.prices.filter((x) => x.plan_id === r.id).length + ' / ' + PACKAGES.length },
+      { t: kind === 'vendor' ? 'Vendors' : 'Customers', n: 1, f: (r) => kind === 'vendor' ? esc(r.vendors || '-') : r.customers }], d.plans.filter((p) => p.kind === kind),
+      { click: 1, empty: kind === 'vendor' ? 'No vendor plan yet.' : 'No customer plan yet.' });
+    return `<div class="head"><h2>Rate plans</h2><span class="mute">A plan lists every product with its price. Make as many as you need and give each plan to customers or vendors.</span></div>${tabs}
+    ${PACKAGES.length ? '' : '<div class="alert">Add your products first (tab 1), then make plans.</div>'}
+    <div class="box noprint"><form id="fnp" class="row"><div style="flex-basis:200px"><label for="npn">New plan name</label><input id="npn" maxlength="60" placeholder="e.g. Wholesale A" required></div>
+      <div><label for="npk">For</label><select id="npk"><option value="customer">Customers (price in SAR)</option><option value="vendor">Vendor (cost in PKR)</option></select></div><button type="submit">Create plan</button></form></div>
+    <h3 style="margin:18px 0 8px">Customer plans (SAR)</h3>${row('customer')}
+    <h3 style="margin:22px 0 8px">Vendor plans (PKR)</h3>${row('vendor')}
+    <p class="mute" style="font-size:13px">When a package order comes in a customer group, its SAR price comes from that customer's plan. The vendor cost is the vendor plan's PKR price ÷ the vendor rate of that day, and goes in the vendor ledger and profit. Changing a price later does not change old lines.</p>`;
+  }
+  const plan = d.plans.find((p) => String(p.id) === String(arg)); if (!plan) return tabs + '<p class="bad">Plan not found.</p>';
+  const vend = plan.kind === 'vendor', cur = vend ? 'PKR' : 'SAR';
+  const priceOf = (pid) => d.prices.find((x) => x.plan_id === plan.id && x.package_id === pid)?.price;
+  const who = vend ? d.vendors : d.customers;
+  return `<div class="head"><h2><a href="#packages-plans">Rate plans</a> › ${esc(plan.name)}</h2><span class="mute">${vend ? 'Vendor plan · cost in PKR' : 'Customer plan · price in SAR'}</span></div>${tabs}
+    <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-pren>Rename</button></div>
+    <form id="fpr">${d.categories.map((c) => { const items = PACKAGES.filter((p) => p.category_id === c.id); if (!items.length) return '';
+      return `<h3 style="margin:16px 0 8px">${esc(c.name)}</h3><div class="scroll"><table><thead><tr><th>Product</th><th class="n">Price ${cur}</th></tr></thead><tbody>${items.map((p) =>
+        `<tr><td>${esc(p.name)}${p.details ? ` <span class="mute" style="font-size:13px">${esc(p.details)}</span>` : ''}</td><td class="n"><input class="pp" data-pk="${p.id}" type="number" step="${vend ? '1' : '0.01'}" min="0" value="${priceOf(p.id) ?? ''}" style="max-width:130px;text-align:right"></td></tr>`).join('')}</tbody></table></div>`; }).join('')
+      || '<p class="mute">No products yet.</p>'}
+      <div class="btns" style="margin-top:12px"><button type="submit" class="y">Save all prices</button><span class="mute" style="font-size:13px">Leave a box empty to take that product out of this plan.</span></div></form>
+    <h3 style="margin:26px 0 8px">Give this plan to ${vend ? 'vendors' : 'customers'}</h3>
+    <div class="row noprint" style="margin-bottom:8px">${vend ? '' : '<div><label for="asq">Search</label><input id="asq"></div>'}<div class="btns"><button class="ghost sm" type="button" data-all>Select all</button><button class="ghost sm" type="button" data-none>Select none</button></div></div>
+    <div id="aslist" class="box" style="max-height:340px;overflow:auto">${who.map((c) => `<label class="ck" data-s="${esc((c.code + ' ' + c.name + ' ' + (c.area || '')).toLowerCase())}" style="display:flex;gap:10px;align-items:center;padding:6px 0">
+      <input type="checkbox" value="${esc(c.code)}" ${c.package_plan_id === plan.id ? 'checked' : ''}> ${esc(c.code)} ${esc(c.name)}
+      <span class="mute" style="font-size:13px">${c.package_plan_id && c.package_plan_id !== plan.id ? 'now: ' + esc(d.plans.find((x) => x.id === c.package_plan_id)?.name || '') : ''}</span></label>`).join('')}</div>
+    <div class="btns" style="margin-top:10px"><button class="y" data-assign>Give plan to ticked</button><button class="ghost" data-unassign>Take plan off ticked</button></div>`;
+};
+V.packages.after = (el) => {
+  const d = V.packages.d, arg = V.packages.arg;
+  if (!arg) {
+    $('#fcat').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('category_save', { name: $('#cnm').value }); toast('Category added'); render(); }); };
+    if ($('#fpk')) $('#fpk').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+      await api('package_save', { id: $('#pid').value || undefined, category_id: $('#pct').value, name: $('#pnm').value, vendor_code: $('#pvd').value, details: $('#pdt').value }); PACKAGES = null; toast('Product saved'); render(); }); };
+    $$('[data-pe]', el).forEach((b) => b.onclick = () => { const p = d.list.find((x) => String(x.id) === b.dataset.pe);
+      $('#pid').value = p.id; if (p.category_id) $('#pct').value = p.category_id; $('#pnm').value = p.name; $('#pvd').value = p.vendor_code || 'V01'; $('#pdt').value = p.details || ''; $('#pnm').focus(); });
+    $$('[data-pa]', el).forEach((b) => b.onclick = () => { const p = d.list.find((x) => String(x.id) === b.dataset.pa);
+      busy(b, async () => { await api('package_save', { id: p.id, category_id: p.category_id, name: p.name, vendor_code: p.vendor_code, details: p.details, active: !p.active }); PACKAGES = null; toast(p.active ? 'Product stopped' : 'Product started'); render(); }); });
+    $$('[data-cre]', el).forEach((b) => b.onclick = () => { const c = d.categories.find((x) => String(x.id) === b.dataset.cre);
+      modal('Rename category', `<form id="frc"><label for="rcn">Name</label><input id="rcn" maxlength="60" required value="${esc(c.name)}"><div style="margin-top:14px"><button type="submit">Save</button></div></form>`, (m) => {
+        $('#frc', m).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('category_save', { id: c.id, name: $('#rcn', m).value }); dlg.close(); toast('Saved'); render(); }); }; }); });
+    return;
+  }
+  if (arg === 'plans') {
+    $('#fnp').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { const r = await api('plan_save', { name: $('#npn').value, kind: $('#npk').value }); toast('Plan created: now add prices'); location.hash = 'packages-' + r.id; }); };
+    const tables = $$('table', el); const lists = [d.plans.filter((p) => p.kind === 'customer'), d.plans.filter((p) => p.kind === 'vendor')];
+    tables.forEach((tb, i) => $$('tr.click', tb).forEach((tr) => tr.onclick = () => location.hash = 'packages-' + lists[i][tr.dataset.i].id));
+    return;
+  }
+  const plan = d.plans.find((p) => String(p.id) === String(arg)); if (!plan) return;
+  $('#fpr').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+    const prices = $$('.pp', el).map((i) => ({ package_id: i.dataset.pk, price: i.value }));
+    const r = await api('plan_prices_save', { plan_id: plan.id, prices }); toast(r.changed ? `${r.changed} price(s) saved` : 'Nothing changed'); render(); }); };
+  $('[data-pren]', el).onclick = () => modal('Rename plan', `<form id="frp"><label for="rpn">Name</label><input id="rpn" maxlength="60" required value="${esc(plan.name)}"><div style="margin-top:14px"><button type="submit">Save</button></div></form>`, (m) => {
+    $('#frp', m).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('plan_save', { id: plan.id, name: $('#rpn', m).value, kind: plan.kind }); dlg.close(); toast('Saved'); render(); }); }; });
+  const boxes = () => $$('#aslist input[type=checkbox]');
+  if ($('#asq')) $('#asq').oninput = () => { const q = $('#asq').value.trim().toLowerCase(); $$('#aslist .ck').forEach((l) => l.hidden = !!q && !l.dataset.s.includes(q)); };
+  $('[data-all]', el).onclick = () => boxes().forEach((b) => { if (!b.closest('.ck').hidden) b.checked = true; });
+  $('[data-none]', el).onclick = () => boxes().forEach((b) => b.checked = false);
+  const ticked = () => boxes().filter((b) => b.checked).map((b) => b.value);
+  const target = plan.kind === 'vendor' ? 'vendor' : 'customer';
+  $('[data-assign]', el).onclick = (e) => { const codes = ticked(); if (!codes.length) return toast('Tick at least one');
+    busy(e.target, async () => { const r = await api('plan_assign', { plan_id: plan.id, codes, target }); toast(`Plan given to ${r.assigned}`); render(); }); };
+  $('[data-unassign]', el).onclick = (e) => { const codes = ticked().filter((c) => (plan.kind === 'vendor' ? d.vendors : d.customers).find((x) => x.code === c)?.package_plan_id === plan.id);
+    if (!codes.length) return toast('Tick who has this plan');
+    busy(e.target, async () => { await api('plan_assign', { plan_id: null, codes, target }); toast('Plan taken off'); render(); }); };
+};
+
+V.profit = async () => {
+  const d = await api('profit');
+  return `<div class="head"><h2>Profit</h2><span class="mute">Profit = vendor rate − customer rate. Example: vendor 73.8, customer 72.8 → 1 PKR profit on every SAR.</span></div>
+  ${table([{ t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'PKR sent', n: 1, f: (r) => n0(r.pkr) }, { t: 'Vendor rate', n: 1, f: (r) => r.vendor_rate ?? '' },
+    { t: 'Sale SAR', n: 1, f: (r) => n0(r.sale_sar) }, { t: 'Cost SAR', n: 1, f: (r) => n0(r.cost_sar) }, { t: 'Profit PKR', n: 1, f: (r) => n0(r.profit_pkr) },
+    { t: 'Profit SAR', n: 1, f: (r) => n2(r.gross_profit_sar), c: (r) => cls(r.gross_profit_sar) }, { t: 'Expenses', n: 1, f: (r) => n2(r.expenses_sar) },
+    { t: 'Net SAR', n: 1, f: (r) => `<b>${n2(r.net_profit_sar)}</b>`, c: (r) => cls(r.net_profit_sar) }], d.days,
+    { foot: ['Total', n0(sum(d.days, 'pkr')), '', n0(sum(d.days, 'sale_sar')), n0(sum(d.days, 'cost_sar')), n0(sum(d.days, 'profit_pkr')), n2(sum(d.days, 'gross_profit_sar')), n2(sum(d.days, 'expenses_sar')), n2(sum(d.days, 'net_profit_sar'))] })}
+  <h3 style="margin:24px 0 10px">Profit by customer since 22 Dec</h3>
+  ${table([{ t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.customer)}` }, { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: 'Customer rate', n: 1, f: (r) => r.customer_rate ?? '' },
+    { t: 'Vendor rate', n: 1, f: (r) => r.vendor_rate ?? '' }, { t: 'Difference', n: 1, f: (r) => r.customer_rate && r.vendor_rate ? (Number(r.vendor_rate) - Number(r.customer_rate)).toFixed(2) : '' },
+    { t: 'Profit PKR', n: 1, f: (r) => n0(r.profit_pkr) }, { t: 'Profit SAR', n: 1, f: (r) => `<b>${n2(r.profit_sar)}</b>`, c: (r) => cls(r.profit_sar) }], d.customers)}
+  <p class="mute" style="font-size:13px">Profit SAR = what the customer pays (PKR ÷ his rate) − what the vendor charges (PKR ÷ vendor rate). Lines without a customer rate are left out until a rate is set.</p>`;
+};
+
+V.expenses = async () => {
+  const rows = await api('expenses');
+  return `<div class="head"><h2>Expenses</h2><span class="mute">Taken off profit on their day</span></div>
+  <div class="box noprint"><form id="fex" class="row"><div><label for="exd">Date</label><input id="exd" type="date" value="${today()}" required></div>
+    <div><label for="exc">Category</label><select id="exc"><option>Salary</option><option>Rent</option><option>Transport</option><option>Food</option><option>Mobile & internet</option><option>Bank charges</option><option>Other</option></select></div>
+    <div><label for="exa">Amount SAR</label><input id="exa" type="number" step="0.01" min="0.01" required></div><div style="flex-basis:220px"><label for="exn">Note</label><input id="exn" maxlength="300"></div><button type="submit">Add</button></form></div>
+  ${table([{ t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Category', k: 'category' }, { t: 'Note', k: 'description' }, { t: 'SAR', n: 1, f: (r) => n2(r.amount) },
+    { t: 'By', f: (r) => esc(String(r.created_by || '').replace('portal:', '')) }, { t: '', f: (r) => String(r.created_by || '').startsWith('portal:') ? `<button class="ghost sm" data-del="${esc(r.id)}">Delete</button>` : '' }],
+    rows, { empty: 'No expenses yet.', foot: ['Total', '', '', n2(sum(rows, 'amount')), '', ''] })}`;
+};
+V.expenses.after = () => {
+  $('#fex').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('add_expense', { date: $('#exd').value, category: $('#exc').value, amount: $('#exa').value, description: $('#exn').value }); toast('Added'); render(); }); };
+  $$('[data-del]').forEach((b) => b.onclick = () => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; } busy(b, async () => { await api('delete_expense', { id: b.dataset.del }); toast('Deleted'); render(); }); });
+};
+
+V.rates = async () => {
+  const rows = await api('rates'); CUSTOMERS = CUSTOMERS.length ? CUSTOMERS : rows;
+  return `<div class="head"><h2>Rates</h2><span class="mute">Read automatically from "New Rate" messages in each group · a new rate applies from its time onward</span></div>
+  ${table([{ t: 'Code', k: 'code' }, { t: 'Customer', k: 'name' }, { t: 'Area', k: 'area' }, { t: 'Rate', n: 1, f: (r) => r.rate ? `<b>${Number(r.rate)}</b>` : '<span class="bad">none</span>' },
+    { t: 'Since', f: (r) => ts(r.valid_from) }, { t: 'Source', f: (r) => esc(String(r.created_by || '').replace('portal:', 'portal · ')) }, { t: '', f: (r) => `<button class="ghost sm" data-rc="${esc(r.code)}">Change</button>` }], rows)}`;
+};
+V.rates.after = () => $$('[data-rc]').forEach((b) => b.onclick = () => changeRate(b.dataset.rc));
+
+V.questions = async () => {
+  const [rows] = await Promise.all([api('questions'), needCustomers()]);
+  const open = rows.filter((q) => ['new', 'asked'].includes(q.status));
+  badges.questions = open.length;
+  const opts = custOpts();
+  const form = (q) => q.kind === 'agent_name' ? `<div class="row"><div><label>Which customer is "${esc(q.name)}"?</label><select data-f="code">${opts}</select></div><button data-mode="customer">Link</button></div>`
+    : q.kind === 'agent_gap' ? `<div class="row"><div><label>Handed over but not written (SAR)</label><input data-f="amount" type="number" step="0.01"></div><button data-mode="handover">Save</button></div>`
+    : q.kind === 'rate' ? `<div class="row"><div><label>Rate (PKR per SAR)</label><input data-f="rate" type="number" step="0.01"></div><button data-mode="rate">Save rate</button></div>` : '';
+  return `<div class="head"><h2>Questions</h2><span class="mute">Things the system could not match on its own · also sent to the owner on Telegram</span></div>
+  ${open.length ? open.map((q) => `<div class="box" data-q="${esc(q.id)}"><p style="margin:0 0 6px"><span class="pill y">#${esc(q.id)}</span> <span class="mute">${dshow(q.business_date)}</span></p>
+    <p style="margin:0 0 10px;white-space:pre-line">${esc(q.question)}</p>${form(q)}
+    <div class="row" style="margin-top:8px"><div><label>Or answer with a note</label><input data-f="note" maxlength="500"></div><button class="ghost" data-mode="note">Close with note</button></div></div>`).join('') : '<p class="good">No open questions.</p>'}
+  <h3 style="margin:24px 0 10px">Answered</h3>
+  ${table([{ t: '#', k: 'id' }, { t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Question', f: (r) => esc(String(r.question).split('\n')[0]) }, { t: 'Answer', k: 'answer' }], rows.filter((q) => !['new', 'asked'].includes(q.status)))}`;
+};
+V.questions.after = () => $$('[data-q] button').forEach((b) => b.onclick = () => {
+  const box = b.closest('[data-q]'), body = { id: box.dataset.q, mode: b.dataset.mode };
+  $$('[data-f]', box).forEach((f) => body[f.dataset.f] = f.value);
+  busy(b, async () => { await api('answer', body); toast('Saved, question closed'); render(); });
+});
+
+V.team = async () => {
+  const d = await api('team', {});
+  return `<div class="head"><h2>Team check · ${dshow(d.date)}</h2><span class="mute">Our count vs your team's evening statement pictures</span></div>
+  ${table([{ t: 'Customer', k: 'code' }, { t: 'Our PKR', n: 1, f: (r) => n0(r.my_pkr) }, { t: 'Team PKR', n: 1, f: (r) => n0(r.team_pkr) },
+    { t: 'Difference', n: 1, f: (r) => n0(r.diff_pkr), c: (r) => Math.abs(r.diff_pkr) > 1000 ? 'bad' : '' }, { t: 'Team rate', n: 1, f: (r) => r.team_rate ? Number(r.team_rate) : '' },
+    { t: 'Team SAR', n: 1, f: (r) => n0(r.team_sar) }, { t: 'Team total', n: 1, f: (r) => n0(r.team_total_sar) }], d.rows, { empty: 'No team statements read for this day yet.' })}`;
+};
+
+V.changes = async () => {
+  const rows = await api('changes'); V.changes.rows = rows;
+  return `<div class="head"><h2>Changes</h2><span class="mute">Every change made in the portal or by the owner on Telegram · made a mistake? tap Undo (last 7 days)</span></div>
+  ${table([{ t: 'When', f: (r) => ts(r.changed_at) }, { t: 'By', f: (r) => esc(String(r.changed_by).replace('portal:', '')) }, { t: 'What', f: (r) => esc(r.table_name.replace(/_/g, ' ') + ' · ' + r.action) },
+    { t: 'Details', f: (r) => `<span class="mute" style="font-size:13px">${esc(JSON.stringify(r.new_data || {}).slice(0, 180))}</span>` },
+    { t: '', f: (r) => r.undone_at ? `<span class="pill">undone ${esc(ts(r.undone_at))}</span>` : r.can_undo ? `<button class="ghost sm noprint" data-undo="${esc(r.id)}">Undo</button>` : '' }],
+    rows, { empty: 'No changes yet.', rowCls: (r) => r.undone_at ? 'void' : '' })}`;
+};
+V.changes.after = (el) => $$('[data-undo]', el).forEach((b) => b.onclick = () => {
+  if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to undo'; return; }
+  busy(b, async () => { await api('undo', { id: b.dataset.undo }); toast('Undone: data is back as before'); render(); });
+});
+
+// ----- owner only -----
+let CHAT = [];
+V.admin = async () => `<div class="head"><h2>Assistant</h2><span class="mute">Ask for a summary or what changed · reads the whole system (read-only)</span></div>
+  <div class="btns noprint" style="margin-bottom:12px">${['Give me today\'s summary', 'What changed in the system today and who changed it?', 'Which customers owe the most and since when?', 'Any errors or problems in the last 24 hours?']
+    .map((q) => `<button class="ghost sm" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+  <div class="chat" id="chat">${CHAT.map((m) => `<div class="${m.role === 'user' ? 'u' : 'a'}">${esc(m.content)}</div>`).join('') || '<p class="mute">Ask anything about the business or the system.</p>'}</div>
+  <form id="fa" class="row"><div><label for="aq2">Your question</label><input id="aq2" maxlength="1000" placeholder="e.g. summary of 24 Dec for 808" required></div><button type="submit">Ask</button></form>`;
+V.admin.after = () => {
+  const ask = (q, btn) => busy(btn, async () => {
+    CHAT.push({ role: 'user', content: q }); $('#chat').insertAdjacentHTML('beforeend', `<div class="u">${esc(q)}</div><div class="a mute" id="thinking">Thinking…</div>`);
+    try { const r = await api('assistant', { question: q, history: CHAT.slice(-7, -1) }); CHAT.push({ role: 'assistant', content: r.answer }); }
+    catch (e) { CHAT.pop(); toast(e.message); }
+    render();
+  });
+  $('#fa').onsubmit = (e) => { e.preventDefault(); const q = $('#aq2').value.trim(); if (q) ask(q, e.submitter); };
+  $$('[data-q]').forEach((b) => b.onclick = () => ask(b.dataset.q, b));
+};
+
+V.users = async () => {
+  const rows = await api('users');
+  return `<div class="head"><h2>Users</h2><span class="mute">Accountant sub-users · each needs password + Telegram code</span></div>
+  <div class="box noprint"><h3>Create accountant login</h3>
+    <form id="fu" class="row"><div><label for="un">Name</label><input id="un" maxlength="80"></div><div><label for="ue">Email</label><input id="ue" type="email" required></div>
+    <div><label for="up">Temporary password</label><input id="up" type="password" minlength="12" autocomplete="new-password" required></div><button type="submit">Create</button></form>
+    <p class="mute" style="font-size:13px">At least 12 characters with small and capital letters and a number. Give it to the accountant yourself (not on WhatsApp). Until their Telegram is linked, their login codes come to your Telegram. Use Link Telegram so codes go to them directly.</p></div>
+  ${table([{ t: 'User', f: (r) => `<b>${esc(r.name || '')}</b> ${esc(r.email)}` }, { t: 'Role', f: (r) => r.role === 'owner' ? 'owner (admin)' : 'accountant' },
+    { t: 'Status', f: (r) => r.active ? '<span class="good">active</span>' : '<span class="bad">blocked</span>' }, { t: 'Login codes', f: (r) => r.telegram_linked ? 'own Telegram' : '<span class="bad">to owner\'s Telegram</span>' },
+    { t: 'Last login', f: (r) => ts(r.last_sign_in_at) }, { t: 'Last used', f: (r) => ts(r.last_seen) },
+    { t: '', f: (r) => r.role === 'owner' ? '' : `<div class="btns"><button class="ghost sm" data-u="${esc(r.email)}" data-a="${r.active ? 'block' : 'unblock'}">${r.active ? 'Block' : 'Unblock'}</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="link">Link Telegram</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="mfa">Unlink Telegram</button><button class="ghost sm" data-u="${esc(r.email)}" data-a="pw">New password</button></div>` }], rows)}`;
+};
+V.users.after = () => {
+  $('#fu').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('user_create', { name: $('#un').value, email: $('#ue').value, temp_password: $('#up').value }); $('#up').value = ''; toast('Accountant login created'); render(); }); };
+  $$('[data-u]').forEach((b) => b.onclick = () => {
+    const email = b.dataset.u, a = b.dataset.a;
+    if (a === 'link') return busy(b, async () => { const r = await api('user_update', { email, telegram_link: true }); linkInfo(r.link_code, email); });
+    if (a === 'pw') return modal('New temporary password', `<form id="fpw"><label for="np2">Password for ${esc(email)}</label><input id="np2" type="password" minlength="12" autocomplete="new-password" required><div style="margin-top:14px"><button type="submit">Set</button></div></form>`,
+      (bx) => { $('#fpw', bx).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('user_update', { email, temp_password: $('#np2', bx).value }); dlg.close(); toast('Password set'); }); }; });
+    if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to confirm'; return; }
+    busy(b, async () => { await api('user_update', { email, ...(a === 'mfa' ? { reset_two_step: true } : { active: a === 'unblock' }) }); toast('Done'); render(); });
+  });
+};
+
+V.logs = async (arg) => {
+  const area = arg || '';
+  const d = await api('logs', { area });
+  return `<div class="head"><h2>System log</h2><span class="mute">${n0(d.summary.errors_24h)} error(s) and ${n0(d.summary.changes_24h)} change(s) in the last 24 hours</span></div>
+  <div class="btns noprint" style="margin-bottom:12px">${[['', 'All'], ['change', 'Changes'], ['portal', 'Portal'], ['login', 'Logins'], ['job', 'Jobs'], ['question', 'Questions'], ['bot change', 'Bot'], ['telegram', 'Telegram']]
+    .map(([k, t]) => `<a class="pill ${k === area ? 'y' : ''}" style="padding:8px 12px;text-decoration:none" href="#logs${k ? '-' + encodeURIComponent(k) : ''}">${t}</a>`).join('')}</div>
+  ${table([{ t: 'When', f: (r) => ts(r.at) }, { t: 'Area', k: 'area' }, { t: 'What', k: 'what' }, { t: 'Status', f: (r) => r.status === 'error' ? '<span class="bad">error</span>' : esc(r.status) },
+    { t: 'Who', f: (r) => esc(String(r.who || '').replace('portal:', '')) }, { t: 'Detail', f: (r) => `<span class="mute" style="font-size:13px">${esc(String(r.detail || '').slice(0, 200))}</span>` }], d.rows)}`;
+};
+
+V.account = async () => `<div class="head"><h2>Account</h2></div>
+  <div class="box" style="max-width:520px"><p style="margin-top:0">Logged in as <b>${esc(ME.email)}</b> (${ME.role === 'owner' ? 'owner / admin' : 'accountant'})</p>
+  <p>Login codes go to: <b>${ME.telegram ? 'your Telegram' : "the owner's Telegram"}</b> <button class="ghost sm" id="mylink">Link my Telegram</button></p>
+  <form id="fpw2"><label for="np">New password (at least 12 characters, small + capital letters + number)</label><input id="np" type="password" minlength="12" autocomplete="new-password" required>
+  <div style="margin-top:12px"><button type="submit">Change password</button></div></form></div>`;
+function linkInfo(code, email) {
+  modal('Link Telegram for login codes', `<ol style="padding-left:20px;line-height:1.7"><li>Open Telegram${email ? ' on <b>' + esc(email) + '</b>\'s phone' : ''}.</li><li>Search for the <b>Eazy Khata</b> bot (the same bot that sends the reports) and open it.</li>
+    <li>Send this message: <b style="font-size:20px">/start ${esc(code)}</b></li><li>The bot answers "Linked". From the next login the code comes there.</li></ol><p class="mute">This link code works for 30 minutes.</p>`);
+}
+V.account.after = () => {
+  $('#mylink').onclick = (e) => busy(e.target, async () => { const r = await api('my_telegram_link'); linkInfo(r.code); });
+  $('#fpw2').onsubmit = (e) => { e.preventDefault(); const pw = $('#np').value;
+    if (pw.length < 12 || !/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/\d/.test(pw)) return toast('Use at least 12 characters with small and capital letters and a number');
+    busy(e.submitter, async () => { if (!DEMO) await auth('user', { method: 'PUT', token: await token(), body: { password: pw } }); $('#np').value = ''; toast('Password changed'); }); };
+};
+
+// ---------- router ----------
+async function render() {
+  const [view, ...rest] = (location.hash.slice(1) || 'dashboard').split('-');
+  const adminView = ['admin', 'users', 'logs'].includes(view);
+  const key = V[view] && (!adminView || ME?.role === 'owner') ? view : 'dashboard', arg = decodeURIComponent(rest.join('-'));
+  nav(); const main = $('#main');
+  main.innerHTML = '<p class="loading">Loading…</p>';
+  try {
+    main.innerHTML = await V[key](arg);
+    if (V[key].after) V[key].after(main);
+    nav();
+    if (key !== 'dashboard') api('dashboard').then((d) => { const c = d.to_check || {}; badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0); nav(); }).catch(() => {});
+  } catch (e) { main.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+}
+async function showApp(fresh) {
+  try { ME = await api('me'); } catch (e) { if (!$('#login').hidden) return; return showLogin(e.message); }
+  $('#login').hidden = true; $('#app').hidden = false;
+  $('#who').textContent = ME.name || ME.email; $('#roleName').textContent = ME.role === 'owner' ? 'admin' : 'accounts';
+  lastUse = Date.now(); render();
+}
+addEventListener('hashchange', () => ME && render());
+if (DEMO) { window.__demoIn ? showApp() : showLogin(); }
+else (SES.get() ? (async () => { try { const t = await token(); if (!t) return showLogin(); const m = await api('me'); if (!m.verified) return startCode(); showApp(); } catch { showLogin(); } })() : showLogin());
+})();
