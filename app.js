@@ -107,7 +107,11 @@ let badges = {};
 function nav() {
   const cur = (location.hash.slice(1) || 'dashboard').split('-')[0];
   const a = ([k, t]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${t}${badges[k] ? ` <span class="pill y">${badges[k]}</span>` : ''}</a>`;
-  $('#nav').innerHTML = VIEWS.map(a).join('') + (ME?.role === 'owner' ? '<span class="sep"></span>' + ADMIN.map(a).join('') : '') + '<span class="sep"></span>' + a(['account', 'Account']);
+  $('#nav').innerHTML = '<span class="lbl">Accounts</span>' + VIEWS.map(a).join('')
+    + (ME?.role === 'owner' ? '<span class="sep"></span><span class="lbl">Admin</span>' + ADMIN.map(a).join('') : '')
+    + '<span class="sep"></span>' + a(['account', 'Account']);
+  const h = document.querySelector('#app header'); if (h) document.documentElement.style.setProperty('--hh', h.offsetHeight + 'px');
+  const on = $('#nav a.on'); if (on && window.innerWidth <= 760) on.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 function table(cols, rows, opts = {}) {
   if (!rows.length) return `<p class="mute">${opts.empty || 'Nothing yet.'}</p>`;
