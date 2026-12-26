@@ -41,7 +41,11 @@ const SES = {
 async function auth(path, { method = 'POST', body, token } = {}) {
   const r = await fetch(SB + '/auth/v1/' + path, { method, headers: { apikey: KEY, 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.msg || j.error_description || j.message || 'login error');
+  if (!r.ok) {
+    const m = j.msg || j.error_description || j.message || 'login error';
+    if (j.error_code === 'weak_password' || /weak|easy to guess|pwned|leaked/i.test(m)) throw new Error('This password is too common (it is on public lists of hacked passwords). Choose another one, for example 3 random words plus a few numbers. Do not use names or simple patterns like 123');
+    throw new Error(m);
+  }
   return j;
 }
 async function token() {
