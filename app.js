@@ -749,7 +749,7 @@ V.users.after = () => {
   $('#fu').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('user_create', { name: $('#un').value, email: $('#ue').value, temp_password: $('#up').value }); $('#up').value = ''; toast('Accountant login created'); render(); }); };
   $$('[data-u]').forEach((b) => b.onclick = () => {
     const email = b.dataset.u, a = b.dataset.a;
-    if (a === 'link') return busy(b, async () => { const r = await api('user_update', { email, telegram_link: true }); linkInfo(r.link_code, email); });
+    if (a === 'link') return busy(b, async () => { const r = await api('user_update', { email, telegram_link: true }); linkInfo(r.link_code, email, r.bot); });
     if (a === 'pw') return modal('New temporary password', `<form id="fpw"><label for="np2">Password for ${esc(email)}</label><input id="np2" type="password" minlength="12" autocomplete="new-password" required><div style="margin-top:14px"><button type="submit">Set</button></div></form>`,
       (bx) => { $('#fpw', bx).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('user_update', { email, temp_password: $('#np2', bx).value }); dlg.close(); toast('Password set'); }); }; });
     if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to confirm'; return; }
@@ -772,12 +772,25 @@ V.account = async () => `<div class="head"><h2>Account</h2></div>
   <p>Login codes go to: <b>${ME.telegram ? 'your Telegram' : "the owner's Telegram"}</b> <button class="ghost sm" id="mylink">Link my Telegram</button></p>
   <form id="fpw2"><label for="np">New password (at least 12 characters, small + capital letters + number)</label><input id="np" type="password" minlength="12" autocomplete="new-password" required>
   <div style="margin-top:12px"><button type="submit">Change password</button></div></form></div>`;
-function linkInfo(code, email) {
-  modal('Link Telegram for login codes', `<ol style="padding-left:20px;line-height:1.7"><li>Open Telegram${email ? ' on <b>' + esc(email) + '</b>\'s phone' : ''}.</li><li>Search for the <b>Eazy Khata</b> bot (the same bot that sends the reports) and open it.</li>
-    <li>Send this message: <b style="font-size:20px">/start ${esc(code)}</b></li><li>The bot answers "Linked". From the next login the code comes there.</li></ol><p class="mute">This link code works for 30 minutes.</p>`);
+const BOT = 'eazykhata_reports_bot'; // the Eazy Khata Telegram bot
+function linkInfo(code, email, bot) {
+  bot = bot || BOT;
+  const url = bot ? `https://t.me/${encodeURIComponent(bot)}?start=${encodeURIComponent(code)}` : '';
+  const who = email ? `<b>${esc(email)}</b>` : 'you';
+  modal('Link Telegram for login codes', `
+    ${url ? `<p style="margin-top:0">${email ? `Send this link to ${who} (WhatsApp is fine). It` : 'Open this link on the phone that has your Telegram. It'} opens the right bot straight away, no searching needed.</p>
+    <p><a class="btn" href="${url}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:var(--acc);color:#141414;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:500">Open the bot in Telegram</a>
+    <button class="ghost" id="copyLink" type="button" style="margin-left:6px">Copy link</button></p>
+    <p style="word-break:break-all;font-size:14px" class="mute">${esc(url)}</p>
+    <ol style="padding-left:20px;line-height:1.7"><li>Tap the link on the phone that has Telegram.</li><li>Telegram opens the bot <b>@${esc(bot)}</b>. Press <b>START</b> at the bottom.</li><li>The bot answers "Linked". From the next login the code comes there.</li></ol>
+    <p class="mute" style="font-size:14px">If the link does not open: in Telegram search <b>@${esc(bot)}</b> (with the @), open it and send <b>/start ${esc(code)}</b>.</p>`
+    : `<ol style="padding-left:20px;line-height:1.7"><li>Open Telegram${email ? ' on ' + who + '\'s phone' : ''}.</li><li>Open the Eazy Khata bot (the same bot that sends the reports).</li><li>Send: <b style="font-size:20px">/start ${esc(code)}</b></li></ol>`}
+    <p class="mute">This link works for 30 minutes. Make a new one any time.</p>`);
+  const cb = $('#copyLink');
+  if (cb) cb.onclick = async () => { try { await navigator.clipboard.writeText(url); cb.textContent = 'Copied'; } catch (e) { cb.textContent = 'Select the link below and copy'; } };
 }
 V.account.after = () => {
-  $('#mylink').onclick = (e) => busy(e.target, async () => { const r = await api('my_telegram_link'); linkInfo(r.code); });
+  $('#mylink').onclick = (e) => busy(e.target, async () => { const r = await api('my_telegram_link'); linkInfo(r.code, null, r.bot); });
   $('#fpw2').onsubmit = (e) => { e.preventDefault(); const pw = $('#np').value;
     if (pw.length < 12 || !/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/\d/.test(pw)) return toast('Use at least 12 characters with small and capital letters and a number');
     busy(e.submitter, async () => { if (!DEMO) await auth('user', { method: 'PUT', token: await token(), body: { password: pw } }); $('#np').value = ''; toast('Password changed'); }); };
