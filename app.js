@@ -66,7 +66,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'vendor_groups', 'vendor_group_tx'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -111,7 +111,7 @@ const VIEWS = [
 const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups']];
 let badges = {};
 function nav() {
-  const cur = (location.hash.slice(1) || 'dashboard').split('-')[0];
+  let cur = (location.hash.slice(1) || 'dashboard').split('-')[0]; if (cur === 'vgroup') cur = 'vendor';
   const a = ([k, t]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${t}${badges[k] ? ` <span class="pill y">${badges[k]}</span>` : ''}</a>`;
   $('#nav').innerHTML = '<span class="lbl">Accounts</span>' + VIEWS.map(a).join('')
     + (ME?.role === 'owner' ? '<span class="sep"></span><span class="lbl">Admin</span>' + ADMIN.map(a).join('') : '')
@@ -299,7 +299,8 @@ function vendorRate(date, cur) {
 }
 
 async function customerKhata(code) {
-  const d = await api('ledger', { code });
+  const [d, tr] = await Promise.all([api('ledger', { code }), api('trace_customer', { code }).catch(() => [])]);
+  const TR = {}; tr.forEach((x) => { TR[x.tx_id] = x; });
   const c = d.info, lines = [], txs = [];
   let bal = Number(c.opening_balance) || 0;
   lines.push({ k: 'open', d: d.days[0]?.business_date, t: 'Opening due on 22 Dec (team list)', bal });
@@ -342,6 +343,11 @@ async function customerKhata(code) {
     if (t.ai_flag && t.status === 'active' && !t.edited_by) s += `<br><span class="bad" style="font-size:13px">AI check: ${esc(t.ai_flag)}${t.ai_suggested_pkr ? ` (suggests ${n0(t.ai_suggested_pkr)})` : ''}</span>`;
     if (t.note && t.edited_by) s += `<br><span class="mute" style="font-size:13px">${esc(t.note)}</span>`;
     if (l.pkr) s += `<span class="lm"><br>${n0(l.pkr)} PKR ÷ ${esc(l.rate ?? '?')}</span>`;
+    if (t.kind === 'transfer' && t.status === 'active') {
+      const x = TR[t.id];
+      if (x) s += `<span class="lm"><br>↳ Vendor: <b>${esc(x.group_name || '')}</b> (${esc(x.vendor_code || '')}) ${ts(x.vendor_at).split(', ').pop()}${x.receipt_at ? ' · <span class="good">vendor receipt ✓</span>' : ' · <span class="bad">no vendor receipt yet</span>'}${x.matched_by === 'account (amount differs)' && x.vendor_pkr ? ` · <span class="bad">vendor amount ${n0(x.vendor_pkr)}</span>` : ''}</span>`;
+      else s += `<span class="lm"><br>↳ <span class="mute">not found in a vendor group yet</span></span>`;
+    }
     return pre + s + ` <button class="ghost sm noprint" data-tx="${l.i}">Edit</button>`;
   };
   const hist = d.rates.slice(0, 5).map((r) => `${Number(r.rate_per_sar)} from ${ts(r.valid_from)}`).join(' · ');
@@ -459,6 +465,7 @@ V.customers.after = () => {
 V.vendor = async (arg) => {
   const [d, agentList] = await Promise.all([api('vendors'), ME?.role === 'owner' ? api('agents').catch(() => []) : Promise.resolve([])]); V.vendor.d = d; V.vendor.code = arg;
   if (!arg) {
+    d.list = d.list.filter((v) => v.active !== false);
     const total = d.list.reduce((x, v) => x + (Number(v.total_due_sar) || 0), 0);
     return `<div class="head"><h2>Vendors</h2><span class="mute">Each vendor is an umbrella over his WhatsApp groups · tap one to open</span></div>
     <div class="kpis"><div class="y"><small>We owe all vendors</small><strong>${n0(total)} SAR</strong></div><div><small>Vendors</small><strong>${d.list.length}</strong></div>
@@ -472,10 +479,19 @@ V.vendor = async (arg) => {
         { t: '', f: (g) => `<div class="btns noprint"><select data-gv="${esc(g.group_id)}" aria-label="Vendor for ${esc(g.group_name)}" style="min-width:180px"><option value="">Move to…</option><optgroup label="Vendor">${d.list.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</optgroup>${agentList.length ? `<optgroup label="Collection agent">${agentList.map((a) => `<option value="${esc(a.code)}">${esc(a.code)} ${esc(a.name)}</option>`).join('')}</optgroup>` : ''}</select><button class="ghost sm" data-gput="${esc(g.group_id)}">Put under</button></div>` }], d.unassigned) : '');
   }
   const v = d.list.find((x) => x.code === arg); if (!v) return '<p class="bad">Vendor not found.</p>';
+  const gt = await api('vendor_groups', { code: v.code }).catch(() => []); V.vendor.gt = gt;
+  const work = gt.filter((g) => !g.statement_only);
   return `<div class="head"><h2><a href="#vendor">Vendors</a> › ${esc(v.code)} ${esc(v.name)}</h2><span class="mute">${v.groups.length} group(s)</span></div>
     <div class="kpis"><div class="y"><small>Total due · his statement ${v.total_date ? dshow(v.total_date) : ''}</small><strong>${v.with_statement ? n0(v.total_due_sar) + ' SAR' : '-'}</strong></div>
       <div><small>Groups under him</small><strong>${v.groups.length}</strong></div></div>
     <p class="mute" style="font-size:13px">The vendor's own statement is the total of all his groups together.</p>
+    <h3 style="margin:18px 0 10px">Transactions by group (since 22 Dec)</h3>` +
+    table([{ t: 'WhatsApp group', f: (g) => `<a href="#vgroup-${encodeURIComponent(g.group_id)}"><b>${esc(g.group_name)}</b></a>` }, { t: 'Transactions', n: 1, f: (g) => n0(g.tx) },
+      { t: 'PKR', n: 1, f: (g) => n0(g.pkr) }, { t: 'SAR (customer side)', n: 1, f: (g) => n0(g.sar) }, { t: 'Vendor receipts', n: 1, f: (g) => `${n0(g.receipts)} / ${n0(g.tx)}` },
+      { t: 'Amount differs', n: 1, f: (g) => g.amount_differs ? `<span class="bad">${g.amount_differs}</span>` : '0' }], work,
+      { empty: 'No working groups yet.', foot: ['Total', n0(sum(work, 'tx')), n0(sum(work, 'pkr')), n0(sum(work, 'sar')), n0(sum(work, 'receipts')), n0(sum(work, 'amount_differs'))] }) +
+    `<p class="mute" style="font-size:13px">Tap a group to see every transaction sent to it and which customer it belongs to.</p>
+    <h3 style="margin:24px 0 10px">Groups</h3>
     <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-addg>+ Add group</button><button class="ghost" data-renv>Rename</button></div>` +
     table([{ t: 'WhatsApp group', f: (g) => esc(g.group_name) + (g.posts_statement ? ' <span class="pill y">statement group</span>' : '') }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' },
       { t: 'Messages 24h', n: 1, f: (g) => g.msgs_24h ?? 0 }, { t: 'Last statement', f: (g) => g.statement_date ? dshow(g.statement_date) : '<span class="mute">-</span>' },
@@ -483,6 +499,38 @@ V.vendor = async (arg) => {
       { empty: 'No group under this vendor yet. Tap "+ Add group".', foot: ['Total due (his statement)', '', '', v.with_statement ? n0(v.total_due_sar) + ' SAR' : '-', ''] }) +
     `<h3 style="margin:24px 0 10px">Ledger</h3><div class="khata">${await vendorKhata(v.code)}</div>`;
 };
+// one vendor WhatsApp group: every transaction sent to it and the customer it belongs to (track & trace)
+let VG_DAY = '';
+V.vgroup = async (arg) => {
+  const gid = arg; if (!gid) return '<p class="bad">Group not found.</p>';
+  const d = await api('vendor_group_tx', { group_id: gid, date: VG_DAY || undefined }); V.vgroup.d = d; V.vgroup.gid = gid;
+  const rows = d.rows, ok = rows.filter((r) => r.tx_id), miss = rows.filter((r) => !r.tx_id);
+  const diff = ok.filter((r) => r.matched_by === 'account (amount differs)');
+  const g = d.group || {};
+  return `<div class="head"><h2><a href="#vendor">Vendors</a> › <a href="#vendor-${esc(g.vendor_code || '')}">${esc(g.vendor_code || '')} ${esc(g.vendor || '')}</a> › ${esc(g.group_name || '')}</h2>
+    <span class="mute">Every transaction sent to this group, and which customer it belongs to</span></div>
+  <div class="row noprint" style="margin-bottom:14px"><div><label for="vgd">Day</label><input id="vgd" type="date" value="${esc(d.date)}"></div><button class="ghost" id="vgp">Print</button></div>
+  <div class="kpis"><div><small>Sent to this group</small><strong>${rows.length}</strong></div>
+    <div class="y"><small>Matched to a customer</small><strong>${ok.length}</strong><small>${n0(sum(ok, 'pkr'))} PKR · ${n0(sum(ok, 'sar'))} SAR</small></div>
+    <div><small>Vendor receipts</small><strong>${ok.filter((r) => r.receipt_at).length} / ${ok.length}</strong></div>
+    <div><small>Not found in any customer ledger</small><strong class="${miss.length ? 'bad' : ''}">${miss.length}</strong><small>${n0(sum(miss, 'amt'))} PKR</small></div></div>
+  ${diff.length ? `<div class="alert">${diff.length} transaction(s) have a different amount in the customer ledger than in this group. They are marked in To check.</div>` : ''}
+  ${table([{ t: 'Time', f: (r) => ts(r.start_at).split(', ').pop() },
+    { t: 'Sent to vendor', f: (r) => `${esc(String(r.txt || '').replace(/\s+/g, ' ').slice(0, 90))}${r.pics ? ` <span class="pill">${r.pics} picture</span>` : ''}` },
+    { t: 'Vendor PKR', n: 1, f: (r) => n0(r.amt) },
+    { t: 'Customer', f: (r) => r.tx_id ? `<a href="#ledger-${esc(r.code)}">${esc(r.code)} ${esc(r.customer || '')}</a>` : '<span class="bad">not found</span>' },
+    { t: 'Customer PKR', n: 1, f: (r) => r.tx_id ? (r.matched_by === 'account (amount differs)' ? `<span class="bad">${n0(r.pkr)}</span>` : n0(r.pkr)) : '' },
+    { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'SAR', n: 1, f: (r) => r.sar != null ? n2(r.sar) : '' },
+    { t: 'Receipt', f: (r) => r.receipt_at ? `<span class="good">✓ ${ts(r.receipt_at).split(', ').pop()}</span>` : (r.tx_id ? '<span class="mute">-</span>' : '') },
+    { t: 'Matched by', f: (r) => r.matched_by ? `<span class="mute" style="font-size:13px">${esc(r.matched_by)}</span>` : '' }], rows,
+    { empty: 'Nothing sent to this group on this day.', foot: ['Total', '', n0(sum(rows, 'amt')), '', n0(sum(ok, 'pkr')), '', n2(sum(ok, 'sar')), '', ''] })}
+  <p class="mute" style="font-size:13px">"Not found" = sent to the vendor, but no matching transaction (same account number + amount, or the same picture) in any customer ledger. Check whether it is missing from a customer khata. Matching updates every 5 minutes.</p>`;
+};
+V.vgroup.after = () => {
+  $('#vgd').onchange = (e) => { VG_DAY = e.target.value; render(); };
+  $('#vgp').onclick = () => print();
+};
+
 V.vendor.after = (el) => {
   const d = V.vendor.d, code = V.vendor.code;
   if (!code) {
