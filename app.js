@@ -66,7 +66,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'vendor_groups', 'vendor_group_tx'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -105,13 +105,13 @@ $('#logout').onclick = () => logout();
 
 // ---------- layout ----------
 const VIEWS = [
-  ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Vendors'], ['agent', 'Agents'],
+  ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Statement groups'], ['vgroups', 'Vendor groups'], ['agent', 'Agents'],
   ['packages', 'Packages'], ['profit', 'Profit'], ['expenses', 'Expenses'], ['rates', 'Rates'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes'],
 ];
 const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups']];
 let badges = {};
 function nav() {
-  let cur = (location.hash.slice(1) || 'dashboard').split('-')[0]; if (cur === 'vgroup') cur = 'vendor';
+  let cur = (location.hash.slice(1) || 'dashboard').split('-')[0]; if (cur === 'vgroup') cur = 'vgroups';
   const a = ([k, t]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${t}${badges[k] ? ` <span class="pill y">${badges[k]}</span>` : ''}</a>`;
   $('#nav').innerHTML = '<span class="lbl">Accounts</span>' + VIEWS.map(a).join('')
     + (ME?.role === 'owner' ? '<span class="sep"></span><span class="lbl">Admin</span>' + ADMIN.map(a).join('') : '')
@@ -462,119 +462,128 @@ V.customers.after = () => {
   ['cq', 'ca', 'cd'].forEach((i) => $('#' + i).oninput = draw); draw();
 };
 
-// Vendors, 3 simple steps: 1) vendors (umbrellas) with what we owe  2) one vendor: his statement + his groups  3) one group: its transactions (#vgroup)
+// ---------- Statement groups: one per vendor. Each statement group adds up the daily dues of the vendor groups linked to it, minus what we paid. ----------
 V.vendor = async (arg) => {
-  const [d, agentList] = await Promise.all([api('vendors'), ME?.role === 'owner' ? api('agents').catch(() => []) : Promise.resolve([])]); V.vendor.d = d; V.vendor.code = arg;
-  d.list = d.list.filter((v) => v.active !== false);
   if (!arg) {
-    const st = await Promise.all(d.list.map((v) => api('vendor_days', { code: v.code }).then((x) => x.statements[0] || null).catch(() => null)));
-    d.list.forEach((v, i) => { v.st = st[i]; });
-    const total = d.list.reduce((x, v) => x + (Number(v.total_due_sar) || 0), 0);
-    return `<div class="head"><h2>Vendors</h2><span class="mute">Step 1 · tap a vendor to see his statement and his groups</span></div>
-    <div class="kpis"><div class="y"><small>We owe all vendors</small><strong>${n0(total)} SAR</strong></div><div><small>Vendors</small><strong>${d.list.length}</strong></div>
-      <div><small>Groups not under a vendor</small><strong class="${d.unassigned.length ? 'bad' : ''}">${d.unassigned.length}</strong></div></div>
-    <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-newv>+ New vendor</button></div>` +
-    table([{ t: 'Vendor', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b><br><span class="mute" style="font-size:13px">${v.groups.filter((g) => !g.posts_statement).length} working group(s)</span>` },
-      { t: 'Rate', n: 1, f: (v) => v.st?.vendor_rate ?? '' },
-      { t: 'All groups total', n: 1, f: (v) => v.st ? n0(Number(v.st.purchase_sar || 0) + Number(v.st.package_sar || 0)) : '' },
-      { t: 'Paid', n: 1, f: (v) => v.st ? n0(v.st.paid_sar) : '' },
-      { t: 'Remaining due', n: 1, f: (v) => v.with_statement ? `<b>${n0(v.total_due_sar)}</b><br><span class="mute" style="font-size:12px">statement ${dshow(v.total_date)}</span>` : '<span class="mute">no statement yet</span>' }], d.list,
-      { click: 1, foot: ['Total', '', '', '', n0(total)] }) +
-    `<p class="mute" style="font-size:13px">Rate, total, paid and remaining come from each vendor's own statement group (latest day).</p>` +
-    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">New WhatsApp groups appear here. Choose who they belong to and press "Put under".</p>` +
-      table([{ t: 'Group', k: 'group_name' }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' },
-        { t: '', f: (g) => `<div class="btns noprint"><select data-gv="${esc(g.group_id)}" aria-label="Move ${esc(g.group_name)}" style="min-width:180px"><option value="">Move to…</option><optgroup label="Vendor">${d.list.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</optgroup>${agentList.length ? `<optgroup label="Collection agent">${agentList.map((a) => `<option value="${esc(a.code)}">${esc(a.code)} ${esc(a.name)}</option>`).join('')}</optgroup>` : ''}</select><button class="ghost sm" data-gput="${esc(g.group_id)}">Put under</button></div>` }], d.unassigned) : '');
+    const d = await api('stmt_list'); V.vendor.list = d.list;
+    const tot = (k) => d.list.reduce((x, v) => x + (Number(v[k]) || 0), 0);
+    return `<div class="head"><h2>Statement groups</h2><span class="mute">One per vendor · it adds up all his vendor groups · tap to open</span></div>
+    <div class="kpis"><div><small>Total due since ${dshow(d.start)}</small><strong>${n0(tot('opening') + tot('due'))} SAR</strong><small>old due ${n0(tot('opening'))} + groups ${n0(tot('due'))}</small></div>
+      <div><small>Paid</small><strong>${n0(tot('paid'))} SAR</strong></div><div class="y"><small>Remaining due</small><strong>${n0(tot('remaining'))} SAR</strong></div></div>
+    <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-newv>+ New statement group</button><a class="pill" style="padding:8px 12px;text-decoration:none" href="#vgroups">Vendor groups →</a></div>` +
+    table([{ t: 'Statement group', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b><br><span class="mute" style="font-size:13px">${v.statement_group ? 'WhatsApp: ' + esc(v.statement_group) : 'no WhatsApp statement group linked'} · ${v.groups} vendor group(s)</span>` },
+      { t: 'Rate', n: 1, f: (v) => v.rate ?? '' }, { t: 'Old due', n: 1, f: (v) => n0(v.opening) }, { t: 'Groups due', n: 1, f: (v) => n0(v.due) },
+      { t: 'Paid', n: 1, f: (v) => n0(v.paid) }, { t: 'Remaining due', n: 1, f: (v) => `<b>${n0(v.remaining)}</b>` },
+      { t: 'His statement says', n: 1, f: (v) => v.his_remaining != null ? `${n0(v.his_remaining)}<br><span class="mute" style="font-size:12px">${dshow(v.his_date)}</span>` : '<span class="mute">-</span>' }], d.list,
+      { click: 1, foot: ['Total', '', n0(tot('opening')), n0(tot('due')), n0(tot('paid')), n0(tot('remaining')), n0(tot('his_remaining'))] }) +
+    `<p class="mute" style="font-size:13px">Remaining due = old due + every vendor group's daily due (customer transactions at the vendor rate) − paid. "His statement says" is the vendor's own number, to compare.</p>`;
   }
-  const v = d.list.find((x) => x.code === arg); if (!v) return '<p class="bad">Vendor not found.</p>';
-  const [gt, vd] = await Promise.all([api('vendor_groups', { code: v.code }).catch(() => []), api('vendor_days', { code: v.code }).catch(() => ({ statements: [], traced: [] }))]);
-  const stmtGroups = gt.filter((g) => g.statement_only), work = gt.filter((g) => !g.statement_only), st = vd.statements[0];
-  const tr = {}; vd.traced.forEach((x) => { tr[d10(x.business_date)] = x; });
-  return `<div class="head"><h2><a href="#vendor">Vendors</a> › ${esc(v.code)} ${esc(v.name)}</h2><span class="mute">Step 2 · his statement and his groups</span></div>
-  <div class="btns noprint" style="margin-bottom:14px"><button class="ghost sm" data-addg>+ Add group</button><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
-  <h3 style="margin:0 0 10px">Statement ${stmtGroups.length ? '· ' + stmtGroups.map((g) => esc(g.group_name)).join(', ') : ''}</h3>
-  ${st ? `<div class="kpis"><div><small>Vendor rate · ${dshow(st.business_date)}</small><strong>${esc(st.vendor_rate ?? '-')}</strong></div>
-    <div><small>All groups total</small><strong>${n0(Number(st.purchase_sar || 0) + Number(st.package_sar || 0))} SAR</strong><small>${n0(st.purchase_pkr)} PKR</small></div>
-    <div><small>Paid</small><strong>${n0(st.paid_sar)} SAR</strong></div>
-    <div class="y"><small>Remaining due</small><strong>${n0(st.closing_sar)} SAR</strong></div></div>` + table([
-      { t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Old due', n: 1, f: (r) => n0(r.opening_sar) }, { t: 'Rate', n: 1, f: (r) => r.vendor_rate ?? '' },
-      { t: 'All groups PKR', n: 1, f: (r) => n0(r.purchase_pkr) }, { t: 'All groups SAR', n: 1, f: (r) => n0(Number(r.purchase_sar || 0) + Number(r.package_sar || 0)) },
-      { t: 'Paid', n: 1, f: (r) => n0(r.paid_sar) }, { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.closing_sar)}</b>` },
-      { t: 'Our matched PKR', n: 1, f: (r) => { const x = tr[d10(r.business_date)]; return x ? n0(x.pkr) : ''; } },
-      { t: 'Difference', n: 1, f: (r) => { const x = tr[d10(r.business_date)]; if (!x || r.purchase_pkr == null) return ''; const df = Number(r.purchase_pkr) - Number(x.pkr); return `<span class="${Math.abs(df) > 1 ? 'bad' : 'good'}">${n0(df)}</span>`; } }], vd.statements)
-    + `<p class="mute" style="font-size:13px">"Our matched PKR" = customer transactions we found in his groups that day. A difference means some of his transactions are not matched yet, or his statement has something extra. Open a group below to check.</p>`
-    : `<p class="mute">No statement from ${esc(v.name)} yet. When he posts a daily statement (old due, total, paid, remaining) in his statement group, it shows here.</p>`}
-  <h3 style="margin:24px 0 10px">His groups</h3>` +
-    table([{ t: 'WhatsApp group', f: (g) => `<a href="#vgroup-${encodeURIComponent(g.group_id)}"><b>${esc(g.group_name)}</b></a>` }, { t: 'Transactions', n: 1, f: (g) => n0(g.tx) },
-      { t: 'PKR', n: 1, f: (g) => n0(g.pkr) }, { t: 'SAR at vendor rate', n: 1, f: (g) => n0(g.sar_vendor) }, { t: 'Vendor receipts', n: 1, f: (g) => `${n0(g.receipts)} / ${n0(g.tx)}` },
-      { t: 'Amount differs', n: 1, f: (g) => g.amount_differs ? `<span class="bad">${g.amount_differs}</span>` : '0' },
-      { t: '', f: (g) => `<button class="ghost sm noprint" data-rmg="${esc(g.group_id)}">Remove</button>` }], work,
-      { empty: 'No working group under this vendor yet. Tap "+ Add group".', foot: ['Total since 22 Dec', n0(sum(work, 'tx')), n0(sum(work, 'pkr')), n0(sum(work, 'sar_vendor')), n0(sum(work, 'receipts')), n0(sum(work, 'amount_differs')), ''] }) +
-    `<p class="mute" style="font-size:13px">Step 3 · tap a group to see every transaction sent to it and which customer it belongs to.</p>
-    <div id="fullledger"></div>`;
+  const d = await api('stmt_detail', { code: arg }); V.vendor.d = d;
+  const work = d.groups.filter((g) => !g.statement_only), stg = d.groups.filter((g) => g.statement_only);
+  let bal = d.opening; const rows = [];
+  for (const day of d.days) {
+    const due = day.dues.reduce((x, y) => x + Number(y.due || 0), 0), paid = Number(day.statement?.paid_sar || 0);
+    const open = bal; bal = Math.round((bal + due - paid) * 100) / 100;
+    rows.push({ ...day, open, due, paid, bal, his: day.statement?.closing_sar ?? null, hisPkr: day.statement?.purchase_pkr ?? null, pkr: day.dues.reduce((x, y) => x + Number(y.pkr || 0), 0) });
+  }
+  const T = (k) => rows.reduce((x, r) => x + (Number(r[k]) || 0), 0);
+  return `<div class="head"><h2><a href="#vendor">Statement groups</a> › ${esc(d.vendor.code)} ${esc(d.vendor.name)}</h2>
+    <span class="mute">${stg.length ? 'WhatsApp statement group: ' + stg.map((g) => esc(g.group_name)).join(', ') : 'No WhatsApp statement group linked yet'}</span></div>
+  <div class="kpis"><div><small>Old due ${dshow(d.days[0]?.d)}</small><strong>${n0(d.opening)} SAR</strong></div>
+    <div><small>All groups due</small><strong>${n0(T('due'))} SAR</strong></div><div><small>Paid</small><strong>${n0(T('paid'))} SAR</strong></div>
+    <div class="y"><small>Remaining due</small><strong>${n0(bal)} SAR</strong></div></div>
+  <div class="btns noprint" style="margin-bottom:12px"><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
+  <h3 style="margin:0 0 10px">Daily statement</h3>` +
+  table([{ t: 'Day', f: (r) => dshow(r.d) }, { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'Old due', n: 1, f: (r) => n0(r.open) },
+    ...work.map((g) => ({ t: esc(g.group_name), n: 1, f: (r) => { const x = r.dues.find((y) => y.gid === g.group_id); return x ? `<a href="#vgroup-${encodeURIComponent(g.group_id)}">${n0(x.due)}</a>` : ''; } })),
+    { t: 'Total due today', n: 1, f: (r) => `<b>${n0(r.due)}</b>` }, { t: 'Paid', n: 1, f: (r) => n0(r.paid) }, { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.bal)}</b>` },
+    { t: 'His statement', n: 1, f: (r) => r.his != null ? n0(r.his) : '' },
+    { t: 'Difference', n: 1, f: (r) => r.his == null ? '' : `<span class="${Math.abs(Number(r.his) - r.bal) > 5 ? 'bad' : 'good'}">${n0(Number(r.his) - r.bal)}</span>` }],
+    [...rows].reverse(), { foot: ['Total', '', '', ...work.map((g) => n0(rows.reduce((x, r) => x + Number((r.dues.find((y) => y.gid === g.group_id) || {}).due || 0), 0))), n0(T('due')), n0(T('paid')), n0(bal), '', ''] }) +
+  `<p class="mute" style="font-size:13px">Each group's daily due = its customer transactions that day ÷ the vendor rate. Tap a number to open that group's ledger.
+    "Difference" = his statement − our remaining due: a difference means some of his transactions are not matched to a customer yet (or his statement has something extra).</p>
+  <div id="fullledger"></div>`;
 };
-
-// one vendor WhatsApp group: every transaction sent to it and the customer it belongs to (track & trace)
-let VG_DAY = '';
-V.vgroup = async (arg) => {
-  const gid = arg; if (!gid) return '<p class="bad">Group not found.</p>';
-  const d = await api('vendor_group_tx', { group_id: gid, date: VG_DAY || undefined }); V.vgroup.d = d; V.vgroup.gid = gid;
-  const rows = d.rows, ok = rows.filter((r) => r.tx_id), miss = rows.filter((r) => !r.tx_id);
-  const diff = ok.filter((r) => r.matched_by === 'account (amount differs)');
-  const g = d.group || {};
-  return `<div class="head"><h2><a href="#vendor">Vendors</a> › <a href="#vendor-${esc(g.vendor_code || '')}">${esc(g.vendor_code || '')} ${esc(g.vendor || '')}</a> › ${esc(g.group_name || '')}</h2>
-    <span class="mute">Every transaction sent to this group, and which customer it belongs to</span></div>
-  <div class="row noprint" style="margin-bottom:14px"><div><label for="vgd">Day</label><input id="vgd" type="date" value="${esc(d.date)}"></div><button class="ghost" id="vgp">Print</button></div>
-  <div class="kpis"><div><small>Sent to this group</small><strong>${rows.length}</strong></div>
-    <div class="y"><small>Matched to a customer</small><strong>${ok.length}</strong><small>${n0(sum(ok, 'pkr'))} PKR · ${n0(sum(ok, 'sar'))} SAR</small></div>
-    <div><small>Vendor receipts</small><strong>${ok.filter((r) => r.receipt_at).length} / ${ok.length}</strong></div>
-    <div><small>Not found in any customer ledger</small><strong class="${miss.length ? 'bad' : ''}">${miss.length}</strong><small>${n0(sum(miss, 'amt'))} PKR</small></div></div>
-  ${diff.length ? `<div class="alert">${diff.length} transaction(s) have a different amount in the customer ledger than in this group. They are marked in To check.</div>` : ''}
-  ${table([{ t: 'Time', f: (r) => ts(r.start_at).split(', ').pop() },
-    { t: 'Sent to vendor', f: (r) => `${esc(String(r.txt || '').replace(/\s+/g, ' ').slice(0, 90))}${r.pics ? ` <span class="pill">${r.pics} picture</span>` : ''}` },
-    { t: 'Vendor PKR', n: 1, f: (r) => n0(r.amt) },
-    { t: 'Customer', f: (r) => r.tx_id ? `<a href="#ledger-${esc(r.code)}">${esc(r.code)} ${esc(r.customer || '')}</a>` : '<span class="bad">not found</span>' },
-    { t: 'Customer PKR', n: 1, f: (r) => r.tx_id ? (r.matched_by === 'account (amount differs)' ? `<span class="bad">${n0(r.pkr)}</span>` : n0(r.pkr)) : '' },
-    { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'SAR', n: 1, f: (r) => r.sar != null ? n2(r.sar) : '' },
-    { t: 'Receipt', f: (r) => r.receipt_at ? `<span class="good">✓ ${ts(r.receipt_at).split(', ').pop()}</span>` : (r.tx_id ? '<span class="mute">-</span>' : '') },
-    { t: 'Matched by', f: (r) => r.matched_by ? `<span class="mute" style="font-size:13px">${esc(r.matched_by)}</span>` : '' }], rows,
-    { empty: 'Nothing sent to this group on this day.', foot: ['Total', '', n0(sum(rows, 'amt')), '', n0(sum(ok, 'pkr')), '', n2(sum(ok, 'sar')), '', ''] })}
-  <p class="mute" style="font-size:13px">"Not found" = sent to the vendor, but no matching transaction (same account number + amount, or the same picture) in any customer ledger. Check whether it is missing from a customer khata. Matching updates every 5 minutes.</p>`;
-};
-V.vgroup.after = () => {
-  $('#vgd').onchange = (e) => { VG_DAY = e.target.value; render(); };
-  $('#vgp').onclick = () => print();
-};
-
 V.vendor.after = (el) => {
-  const d = V.vendor.d, code = V.vendor.code;
+  if (!V.vendor.d) { /* list */ }
+  const code = location.hash.split('-')[1] ? decodeURIComponent(location.hash.slice(1).split('-').slice(1).join('-')) : '';
   if (!code) {
-    $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'vendor-' + d.list[tr.dataset.i].code);
-    $$('[data-gput]', el).forEach((b) => b.onclick = () => { const sel = $(`[data-gv="${CSS.escape(b.dataset.gput)}"]`, el); if (!sel.value) return toast('Choose a vendor first');
-      busy(b, async () => { if (sel.value.startsWith('A')) await api('group_move', { group_id: b.dataset.gput, to: 'agent', code: sel.value }); else await api('vendor_group_assign', { group_id: b.dataset.gput, vendor_code: sel.value }); toast('Group put under ' + sel.value); render(); }); });
-    $('[data-newv]', el).onclick = () => modal('New vendor', `<form id="fnv"><label for="vn">Vendor name</label><input id="vn" maxlength="80" required>
+    $$('tr.click', el).forEach((tr) => tr.onclick = () => location.hash = 'vendor-' + V.vendor.list[tr.dataset.i].code);
+    $('[data-newv]', el).onclick = () => modal('New statement group', `<form id="fnv"><label for="vn">Vendor name</label><input id="vn" maxlength="80" required>
+      <p class="mute" style="font-size:13px">Then on Vendor groups: set his WhatsApp statement group and link his vendor groups to it.</p>
       <div style="margin-top:14px"><button type="submit">Create</button></div></form>`, (b) => {
-      $('#fnv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { const r = await api('vendor_save', { name: $('#vn', b).value }); dlg.close(); toast('Vendor ' + r.code + ' created'); location.hash = 'vendor-' + r.code; }); };
+      $('#fnv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { const r = await api('vendor_save', { name: $('#vn', b).value }); dlg.close(); toast('Statement group ' + r.code + ' created'); location.hash = 'vgroups'; }); };
     });
     return;
   }
+  V.vendor.d = null;
   const fl = $('[data-full]', el); if (fl) fl.onclick = () => busy(fl, async () => { $('#fullledger', el).innerHTML = `<h3 style="margin:24px 0 10px">Full ledger</h3><div class="khata">${await vendorKhata(code)}</div>`;
     $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur)); $('#fullledger', el).scrollIntoView({ behavior: 'smooth' }); });
-  $$('[data-rmg]', el).forEach((b) => b.onclick = () => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; }
-    busy(b, async () => { await api('vendor_group_assign', { group_id: b.dataset.rmg, vendor_code: null }); toast('Group removed (you can undo in Changes)'); render(); }); });
-  $('[data-renv]', el).onclick = () => modal('Rename vendor', `<form id="frv"><label for="vn2">Name</label><input id="vn2" maxlength="80" required value="${esc(d.list.find((x) => x.code === code).name)}">
+  $('[data-renv]', el).onclick = () => modal('Rename', `<form id="frv"><label for="vn2">Name</label><input id="vn2" maxlength="80" required>
     <div style="margin-top:14px"><button type="submit">Save</button></div></form>`, (b) => {
     $('#frv', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('vendor_save', { code, name: $('#vn2', b).value }); dlg.close(); toast('Saved'); render(); }); };
   });
-  $('[data-addg]', el).onclick = () => {
-    const others = [...d.unassigned, ...d.list.filter((x) => x.code !== code).flatMap((x) => x.groups.map((g) => ({ ...g, from: x.code + ' ' + x.name })))];
-    modal('Add group under this vendor', others.length ? `<form id="fag"><label for="gsel">WhatsApp group</label><select id="gsel">${others.map((g) =>
-      `<option value="${esc(g.group_id)}">${esc(g.group_name)}${g.from ? ' (now under ' + esc(g.from) + ')' : ''}</option>`).join('')}</select>
-      <div style="margin-top:14px"><button type="submit">Add</button></div></form>` : '<p class="mute">All groups are already under a vendor.</p>', (b) => {
-      if (!$('#fag', b)) return;
-      $('#fag', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('vendor_group_assign', { group_id: $('#gsel', b).value, vendor_code: code }); dlg.close(); toast('Group added'); render(); }); };
-    });
-  };
 };
+
+// ---------- Vendor groups: every working group on its own, each linked to one statement group ----------
+V.vgroups = async () => {
+  const [gs, sl] = await Promise.all([api('vgroup_list'), api('stmt_list')]); V.vgroups.d = { gs, sl: sl.list };
+  const owner = ME?.role === 'owner';
+  const opts = (sel) => `<option value="">— not linked —</option>${sl.list.map((v) => `<option value="${esc(v.code)}" ${sel === v.code ? 'selected' : ''}>${esc(v.code)} ${esc(v.name)}</option>`).join('')}`;
+  const work = gs.filter((g) => !g.statement_only), stmt = gs.filter((g) => g.statement_only);
+  const loose = work.filter((g) => !g.vendor_code), linked = work.filter((g) => g.vendor_code);
+  const row = (g) => owner ? `<div class="btns noprint"><select data-lk="${esc(g.group_id)}" aria-label="Statement group for ${esc(g.group_name)}">${opts(g.vendor_code)}</select>
+      <button class="ghost sm" data-st="${esc(g.group_id)}" title="This WhatsApp group is a vendor's statement group (totals, paid, remaining)">It is a statement group</button></div>` : esc(g.vendor_code || '');
+  const cols = [{ t: 'Vendor group', f: (g) => `<a href="#vgroup-${encodeURIComponent(g.group_id)}"><b>${esc(g.group_name)}</b></a>` },
+    { t: 'Today due', n: 1, f: (g) => n0(g.due_today) }, { t: 'Transactions', n: 1, f: (g) => n0(g.tx) }, { t: 'PKR', n: 1, f: (g) => n0(g.pkr) },
+    { t: 'Total due SAR', n: 1, f: (g) => `<b>${n0(g.due)}</b>` }, { t: 'Statement group', f: row }];
+  return `<div class="head"><h2>Vendor groups</h2><span class="mute">Each WhatsApp vendor group has its own ledger · tap a group to open it</span></div>
+  <div class="kpis"><div><small>Vendor groups</small><strong>${work.length}</strong></div><div class="y"><small>Due today, all groups</small><strong>${n0(sum(work, 'due_today'))} SAR</strong></div>
+    <div><small>Not linked to a statement group</small><strong class="${loose.length ? 'bad' : ''}">${loose.length}</strong></div></div>` +
+  `<h3 style="margin:0 0 10px">Linked to a statement group</h3>` + table(cols, linked, { empty: 'None yet.', foot: ['Total', n0(sum(linked, 'due_today')), n0(sum(linked, 'tx')), n0(sum(linked, 'pkr')), n0(sum(linked, 'due')), ''] }) +
+  (loose.length ? `<h3 style="margin:24px 0 10px">Not linked yet</h3><p class="mute" style="font-size:14px">Choose the statement group each of these belongs to.</p>` + table(cols, loose) : '') +
+  `<h3 style="margin:24px 0 10px">Statement groups on WhatsApp</h3><p class="mute" style="font-size:14px">These only carry the vendor's totals (rate, total, paid, remaining). They have no ledger of their own.</p>` +
+  table([{ t: 'WhatsApp group', f: (g) => esc(g.group_name) }, { t: 'Statement of', f: (g) => `${esc(g.vendor_code || '')} ${esc(g.vendor || '')}` },
+    { t: '', f: (g) => owner ? `<button class="ghost sm noprint" data-unst="${esc(g.group_id)}" data-code="${esc(g.vendor_code || '')}">Make it a vendor group</button>` : '' }], stmt, { empty: 'None yet.' });
+};
+V.vgroups.after = (el) => {
+  $$('[data-lk]', el).forEach((s2) => s2.onchange = () => busy(s2, async () => { await api('link_group', { group_id: s2.dataset.lk, code: s2.value || null }); toast(s2.value ? 'Linked to ' + s2.value : 'Unlinked'); render(); }));
+  $$('[data-st]', el).forEach((b) => b.onclick = () => { const sel = $(`[data-lk="${CSS.escape(b.dataset.st)}"]`, el);
+    if (!sel.value) return toast('First choose whose statement group it is (the list on the left)');
+    if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to confirm'; return; }
+    busy(b, async () => { await api('set_statement_group', { group_id: b.dataset.st, code: sel.value }); toast('Set as statement group of ' + sel.value); render(); }); });
+  $$('[data-unst]', el).forEach((b) => b.onclick = () => busy(b, async () => { await api('link_group', { group_id: b.dataset.unst, code: b.dataset.code || null }); toast('Now a vendor group'); render(); }));
+};
+
+// ---------- one vendor group: its own ledger, like a customer ledger ----------
+V.vgroup = async (arg) => {
+  const d = await api('vgroup_ledger', { group_id: arg }); const g = d.group;
+  const days = {}; d.tx.forEach((t) => { (days[t.d] = days[t.d] || { tx: [], miss: [] }).tx.push(t); }); d.missing.forEach((m) => { (days[m.d] = days[m.d] || { tx: [], miss: [] }).miss.push(m); });
+  const keys = Object.keys(days).sort().reverse(); const lines = [];
+  for (const k of keys) {
+    const x = days[k], due = x.tx.reduce((a, t) => a + Number(t.due || 0), 0), pkr = x.tx.reduce((a, t) => a + Number(t.pkr || 0), 0);
+    lines.push({ k: 'day', d: k, pkr, due, n: x.tx.length, miss: x.miss.length, rate: x.tx[0]?.rate });
+    const all = [...x.tx.map((t) => ({ k: 'tx', ...t })), ...x.miss.map((m) => ({ k: 'miss', ...m }))].sort((a, b) => (b.time || '').localeCompare(a.time || ''));
+    lines.push(...all);
+  }
+  const totDue = d.tx.reduce((a, t) => a + Number(t.due || 0), 0);
+  return `<div class="head"><h2><a href="#vgroups">Vendor groups</a> › ${esc(g.group_name)}</h2>
+    <span class="mute">${g.vendor_code ? `Linked to statement group <a href="#vendor-${esc(g.vendor_code)}">${esc(g.vendor_code)} ${esc(g.vendor || '')}</a>` : '<span class="bad">Not linked to a statement group</span>'}</span></div>
+  <div class="kpis"><div><small>Transactions</small><strong>${n0(d.tx.length)}</strong></div><div><small>PKR</small><strong>${n0(sum(d.tx, 'pkr'))}</strong></div>
+    <div class="y"><small>Total due (at vendor rate)</small><strong>${n0(totDue)} SAR</strong></div>
+    <div><small>Sent here but not found in a customer ledger</small><strong class="${d.missing.length ? 'bad' : ''}">${d.missing.length}</strong></div></div>
+  <div class="btns noprint" style="margin-bottom:10px"><button class="ghost sm" id="vgp">Print</button></div>` +
+  table([{ t: 'Time', f: (l) => l.k === 'day' ? `<b>${dshow(l.d)}</b>` : esc(l.time || '') },
+    { t: 'Customer', f: (l) => l.k === 'day' ? `<b>Day total · ${l.n} transaction(s)${l.miss ? ` · <span class="bad">${l.miss} not found</span>` : ''}</b>` : l.k === 'tx' ? `<a href="#ledger-${esc(l.code)}">${esc(l.code)} ${esc(l.customer || '')}</a>` : '<span class="bad">not found in any customer ledger</span>' },
+    { t: 'Details', f: (l) => l.k === 'day' ? '' : `<span style="font-size:14px">${esc(l.text || '')}</span>${l.k === 'tx' && l.matched_by === 'account (amount differs)' && l.vendor_pkr ? ` <span class="pill r">group shows ${n0(l.vendor_pkr)}</span>` : ''}` },
+    { t: 'PKR', n: 1, f: (l) => l.k === 'miss' ? n0(l.amt) : `${l.k === 'day' ? '<b>' : ''}${n0(l.pkr)}${l.k === 'day' ? '</b>' : ''}` },
+    { t: 'Vendor rate', n: 1, f: (l) => l.k === 'miss' ? '' : (l.rate ?? '') },
+    { t: 'Due SAR', n: 1, f: (l) => l.k === 'day' ? `<b>${n2(l.due)}</b>` : l.k === 'tx' ? n2(l.due) : '' },
+    { t: 'Receipt', f: (l) => l.k === 'tx' ? (l.receipt_at ? '<span class="good">✓</span>' : '<span class="mute">-</span>') : '' }], lines,
+    { stack: false, rowCls: (l) => l.k === 'day' ? 'dayrow' : l.k === 'miss' ? 'flag' : '', empty: 'No transactions yet.', foot: ['', 'Total', '', n0(sum(d.tx, 'pkr')), '', n2(totDue), ''] }) +
+  `<p class="mute" style="font-size:13px">Due SAR = PKR ÷ vendor rate of that day. Yellow rows were sent to this group but no customer transaction with the same account + amount (or the same picture) was found — check if it is missing in a customer khata.</p>`;
+};
+V.vgroup.after = () => { $('#vgp').onclick = () => print(); };
 
 V.agent = async (arg) => {
   V.agent.code = arg;
