@@ -850,6 +850,24 @@ async function showApp(fresh) {
   lastUse = Date.now(); render();
 }
 addEventListener('hashchange', () => ME && render());
+// show / hide the menu: laptop remembers the choice; phone opens it as a slide-out
+(function menuToggle() {
+  const shell = document.querySelector('.shell'), btn = $('#menuBtn');
+  if (!shell || !btn) return;
+  const phone = () => window.innerWidth <= 760;
+  let hidden = false; try { hidden = localStorage.getItem('ekMenuHidden') === '1'; } catch (e) {}
+  const paint = () => {
+    shell.classList.toggle('hide', !phone() && hidden);
+    btn.setAttribute('aria-expanded', phone() ? String(shell.classList.contains('open')) : String(!hidden));
+  };
+  btn.addEventListener('click', () => {
+    if (phone()) { const hb = document.querySelector('#app header').getBoundingClientRect().bottom; document.documentElement.style.setProperty('--mt', Math.max(0, hb) + 'px'); shell.classList.toggle('open'); }
+    else { hidden = !hidden; try { localStorage.setItem('ekMenuHidden', hidden ? '1' : '0'); } catch (e) {} }
+    paint();
+  });
+  shell.addEventListener('click', (e) => { if (phone() && shell.classList.contains('open') && (e.target.closest('nav a') || !e.target.closest('nav'))) { shell.classList.remove('open'); paint(); } });
+  addEventListener('resize', paint); paint();
+})();
 if (DEMO) { window.__demoIn ? showApp() : showLogin(); }
 else (SES.get() ? (async () => { try { const t = await token(); if (!t) return showLogin(); const m = await api('me'); if (!m.verified) return startCode(); showApp(); } catch { showLogin(); } })() : showLogin());
 })();
