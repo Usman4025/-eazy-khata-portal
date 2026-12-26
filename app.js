@@ -4,7 +4,8 @@
 'use strict';
 const SB = 'https://npbuiplisvqommyrnina.supabase.co';
 const KEY = 'sb_publishable_VqJ-X9edORuRVI5gRI6FsQ_KFqA3Z3_'; // public key: only allows login; all data is behind the portal API
-const API = SB + '/functions/v1/ek-portal-api';
+// run the server next to the database (Mumbai) so pages load fast
+const API = SB + '/functions/v1/ek-portal-api?forceFunctionRegion=ap-south-1';
 const DEMO = !!window.DEMO_API;
 if (!DEMO && window.top !== window.self) { document.body.textContent = ''; return; } // never inside someone else's frame
 
@@ -161,13 +162,14 @@ async function editTx(tx) {
         <div><label for="er">Special rate for this line</label><input id="er" type="number" step="0.01" placeholder="${esc(tx.rate || '')}"></div></div>
         <p class="mute" style="font-size:13px">Now: ${n0(tx.pkr)} PKR ÷ ${esc(tx.rate ?? 'no rate')} = ${n2(tx.sar)} SAR. A special rate changes only this line.</p>`}
       <label for="ew">Reason (the AI learns from it)</label><input id="ew" maxlength="300" required placeholder="e.g. customer wrote 864k but meant 864,000">
-      <div class="btns" style="margin-top:14px"><button type="submit">Save</button>
+      <div class="btns" style="margin-top:14px"><button type="submit">Save change</button>${tx.ai_flag && tx.status !== 'review' ? '<button type="button" class="ghost" id="eok">It is correct</button>' : ''}
         ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : '<button type="button" class="ghost" id="evoid">Remove (not a transfer)</button>'}</div>
     </form>`, (b) => {
     const send = (extra) => busy(null, async () => {
       if (!$('#ew', b).value.trim()) return toast('Write the reason first');
       await api('tx_update', { id: tx.id, reason: $('#ew', b).value, ...extra }); dlg.close(); toast('Saved'); render();
     });
+    if ($('#eok', b)) $('#eok', b).onclick = () => { if (!$('#ew', b).value.trim()) $('#ew', b).value = 'checked: line is correct'; send({}); };
     $('#fe', b).onsubmit = (e) => { e.preventDefault(); send(isPkg ? { package_id: $('#epk', b).value, qty: $('#eq', b).value, price_sar: $('#eps', b).value }
       : { pkr: $('#ep', b).value != tx.pkr ? $('#ep', b).value : '', rate: $('#er', b).value }); };
     if ($('#evoid', b)) $('#evoid', b).onclick = () => send({ status: 'void' });
