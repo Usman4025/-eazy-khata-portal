@@ -462,43 +462,57 @@ V.customers.after = () => {
   ['cq', 'ca', 'cd'].forEach((i) => $('#' + i).oninput = draw); draw();
 };
 
+// Vendors, 3 simple steps: 1) vendors (umbrellas) with what we owe  2) one vendor: his statement + his groups  3) one group: its transactions (#vgroup)
 V.vendor = async (arg) => {
   const [d, agentList] = await Promise.all([api('vendors'), ME?.role === 'owner' ? api('agents').catch(() => []) : Promise.resolve([])]); V.vendor.d = d; V.vendor.code = arg;
+  d.list = d.list.filter((v) => v.active !== false);
   if (!arg) {
-    d.list = d.list.filter((v) => v.active !== false);
+    const st = await Promise.all(d.list.map((v) => api('vendor_days', { code: v.code }).then((x) => x.statements[0] || null).catch(() => null)));
+    d.list.forEach((v, i) => { v.st = st[i]; });
     const total = d.list.reduce((x, v) => x + (Number(v.total_due_sar) || 0), 0);
-    return `<div class="head"><h2>Vendors</h2><span class="mute">Each vendor is an umbrella over his WhatsApp groups · tap one to open</span></div>
+    return `<div class="head"><h2>Vendors</h2><span class="mute">Step 1 · tap a vendor to see his statement and his groups</span></div>
     <div class="kpis"><div class="y"><small>We owe all vendors</small><strong>${n0(total)} SAR</strong></div><div><small>Vendors</small><strong>${d.list.length}</strong></div>
-      <div><small>Groups not under a vendor</small><strong>${d.unassigned.length}</strong></div></div>
+      <div><small>Groups not under a vendor</small><strong class="${d.unassigned.length ? 'bad' : ''}">${d.unassigned.length}</strong></div></div>
     <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-newv>+ New vendor</button></div>` +
-    table([{ t: 'Vendor', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b>` }, { t: 'Groups', n: 1, f: (v) => v.groups.length },
-      { t: 'Total due SAR', n: 1, f: (v) => v.with_statement ? `<b>${n0(v.total_due_sar)}</b> <span class="mute" style="font-size:12px">${dshow(v.total_date)}</span>` : '<span class="mute">no statement yet</span>' }], d.list,
-      { click: 1, foot: ['Total', '', n0(total)] }) +
-    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">Choose a vendor or a collection agent next to a group and press "Put under". New WhatsApp groups appear here by themselves after the first message in them.</p>` +
+    table([{ t: 'Vendor', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b><br><span class="mute" style="font-size:13px">${v.groups.filter((g) => !g.posts_statement).length} working group(s)</span>` },
+      { t: 'Rate', n: 1, f: (v) => v.st?.vendor_rate ?? '' },
+      { t: 'All groups total', n: 1, f: (v) => v.st ? n0(Number(v.st.purchase_sar || 0) + Number(v.st.package_sar || 0)) : '' },
+      { t: 'Paid', n: 1, f: (v) => v.st ? n0(v.st.paid_sar) : '' },
+      { t: 'Remaining due', n: 1, f: (v) => v.with_statement ? `<b>${n0(v.total_due_sar)}</b><br><span class="mute" style="font-size:12px">statement ${dshow(v.total_date)}</span>` : '<span class="mute">no statement yet</span>' }], d.list,
+      { click: 1, foot: ['Total', '', '', '', n0(total)] }) +
+    `<p class="mute" style="font-size:13px">Rate, total, paid and remaining come from each vendor's own statement group (latest day).</p>` +
+    (d.unassigned.length ? `<h3 style="margin:24px 0 10px">Groups not under a vendor</h3><p class="mute" style="font-size:14px">New WhatsApp groups appear here. Choose who they belong to and press "Put under".</p>` +
       table([{ t: 'Group', k: 'group_name' }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' },
-        { t: '', f: (g) => `<div class="btns noprint"><select data-gv="${esc(g.group_id)}" aria-label="Vendor for ${esc(g.group_name)}" style="min-width:180px"><option value="">Move to…</option><optgroup label="Vendor">${d.list.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</optgroup>${agentList.length ? `<optgroup label="Collection agent">${agentList.map((a) => `<option value="${esc(a.code)}">${esc(a.code)} ${esc(a.name)}</option>`).join('')}</optgroup>` : ''}</select><button class="ghost sm" data-gput="${esc(g.group_id)}">Put under</button></div>` }], d.unassigned) : '');
+        { t: '', f: (g) => `<div class="btns noprint"><select data-gv="${esc(g.group_id)}" aria-label="Move ${esc(g.group_name)}" style="min-width:180px"><option value="">Move to…</option><optgroup label="Vendor">${d.list.map((v) => `<option value="${esc(v.code)}">${esc(v.code)} ${esc(v.name)}</option>`).join('')}</optgroup>${agentList.length ? `<optgroup label="Collection agent">${agentList.map((a) => `<option value="${esc(a.code)}">${esc(a.code)} ${esc(a.name)}</option>`).join('')}</optgroup>` : ''}</select><button class="ghost sm" data-gput="${esc(g.group_id)}">Put under</button></div>` }], d.unassigned) : '');
   }
   const v = d.list.find((x) => x.code === arg); if (!v) return '<p class="bad">Vendor not found.</p>';
-  const gt = await api('vendor_groups', { code: v.code }).catch(() => []); V.vendor.gt = gt;
-  const work = gt.filter((g) => !g.statement_only);
-  return `<div class="head"><h2><a href="#vendor">Vendors</a> › ${esc(v.code)} ${esc(v.name)}</h2><span class="mute">${v.groups.length} group(s)</span></div>
-    <div class="kpis"><div class="y"><small>Total due · his statement ${v.total_date ? dshow(v.total_date) : ''}</small><strong>${v.with_statement ? n0(v.total_due_sar) + ' SAR' : '-'}</strong></div>
-      <div><small>Groups under him</small><strong>${v.groups.length}</strong></div></div>
-    <p class="mute" style="font-size:13px">The vendor's own statement is the total of all his groups together.</p>
-    <h3 style="margin:18px 0 10px">Transactions by group (since 22 Dec)</h3>` +
+  const [gt, vd] = await Promise.all([api('vendor_groups', { code: v.code }).catch(() => []), api('vendor_days', { code: v.code }).catch(() => ({ statements: [], traced: [] }))]);
+  const stmtGroups = gt.filter((g) => g.statement_only), work = gt.filter((g) => !g.statement_only), st = vd.statements[0];
+  const tr = {}; vd.traced.forEach((x) => { tr[d10(x.business_date)] = x; });
+  return `<div class="head"><h2><a href="#vendor">Vendors</a> › ${esc(v.code)} ${esc(v.name)}</h2><span class="mute">Step 2 · his statement and his groups</span></div>
+  <div class="btns noprint" style="margin-bottom:14px"><button class="ghost sm" data-addg>+ Add group</button><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
+  <h3 style="margin:0 0 10px">Statement ${stmtGroups.length ? '· ' + stmtGroups.map((g) => esc(g.group_name)).join(', ') : ''}</h3>
+  ${st ? `<div class="kpis"><div><small>Vendor rate · ${dshow(st.business_date)}</small><strong>${esc(st.vendor_rate ?? '-')}</strong></div>
+    <div><small>All groups total</small><strong>${n0(Number(st.purchase_sar || 0) + Number(st.package_sar || 0))} SAR</strong><small>${n0(st.purchase_pkr)} PKR</small></div>
+    <div><small>Paid</small><strong>${n0(st.paid_sar)} SAR</strong></div>
+    <div class="y"><small>Remaining due</small><strong>${n0(st.closing_sar)} SAR</strong></div></div>` + table([
+      { t: 'Day', f: (r) => dshow(r.business_date) }, { t: 'Old due', n: 1, f: (r) => n0(r.opening_sar) }, { t: 'Rate', n: 1, f: (r) => r.vendor_rate ?? '' },
+      { t: 'All groups PKR', n: 1, f: (r) => n0(r.purchase_pkr) }, { t: 'All groups SAR', n: 1, f: (r) => n0(Number(r.purchase_sar || 0) + Number(r.package_sar || 0)) },
+      { t: 'Paid', n: 1, f: (r) => n0(r.paid_sar) }, { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.closing_sar)}</b>` },
+      { t: 'Our matched PKR', n: 1, f: (r) => { const x = tr[d10(r.business_date)]; return x ? n0(x.pkr) : ''; } },
+      { t: 'Difference', n: 1, f: (r) => { const x = tr[d10(r.business_date)]; if (!x || r.purchase_pkr == null) return ''; const df = Number(r.purchase_pkr) - Number(x.pkr); return `<span class="${Math.abs(df) > 1 ? 'bad' : 'good'}">${n0(df)}</span>`; } }], vd.statements)
+    + `<p class="mute" style="font-size:13px">"Our matched PKR" = customer transactions we found in his groups that day. A difference means some of his transactions are not matched yet, or his statement has something extra. Open a group below to check.</p>`
+    : `<p class="mute">No statement from ${esc(v.name)} yet. When he posts a daily statement (old due, total, paid, remaining) in his statement group, it shows here.</p>`}
+  <h3 style="margin:24px 0 10px">His groups</h3>` +
     table([{ t: 'WhatsApp group', f: (g) => `<a href="#vgroup-${encodeURIComponent(g.group_id)}"><b>${esc(g.group_name)}</b></a>` }, { t: 'Transactions', n: 1, f: (g) => n0(g.tx) },
-      { t: 'PKR', n: 1, f: (g) => n0(g.pkr) }, { t: 'SAR (customer side)', n: 1, f: (g) => n0(g.sar) }, { t: 'Vendor receipts', n: 1, f: (g) => `${n0(g.receipts)} / ${n0(g.tx)}` },
-      { t: 'Amount differs', n: 1, f: (g) => g.amount_differs ? `<span class="bad">${g.amount_differs}</span>` : '0' }], work,
-      { empty: 'No working groups yet.', foot: ['Total', n0(sum(work, 'tx')), n0(sum(work, 'pkr')), n0(sum(work, 'sar')), n0(sum(work, 'receipts')), n0(sum(work, 'amount_differs'))] }) +
-    `<p class="mute" style="font-size:13px">Tap a group to see every transaction sent to it and which customer it belongs to.</p>
-    <h3 style="margin:24px 0 10px">Groups</h3>
-    <div class="btns noprint" style="margin-bottom:12px"><button class="ghost" data-addg>+ Add group</button><button class="ghost" data-renv>Rename</button></div>` +
-    table([{ t: 'WhatsApp group', f: (g) => esc(g.group_name) + (g.posts_statement ? ' <span class="pill y">statement group</span>' : '') }, { t: 'Members', n: 1, f: (g) => g.participants ?? '' },
-      { t: 'Messages 24h', n: 1, f: (g) => g.msgs_24h ?? 0 }, { t: 'Last statement', f: (g) => g.statement_date ? dshow(g.statement_date) : '<span class="mute">-</span>' },
-      { t: '', f: (g) => `<button class="ghost sm noprint" data-rmg="${esc(g.group_id)}">Remove</button>` }], v.groups,
-      { empty: 'No group under this vendor yet. Tap "+ Add group".', foot: ['Total due (his statement)', '', '', v.with_statement ? n0(v.total_due_sar) + ' SAR' : '-', ''] }) +
-    `<h3 style="margin:24px 0 10px">Ledger</h3><div class="khata">${await vendorKhata(v.code)}</div>`;
+      { t: 'PKR', n: 1, f: (g) => n0(g.pkr) }, { t: 'SAR at vendor rate', n: 1, f: (g) => n0(g.sar_vendor) }, { t: 'Vendor receipts', n: 1, f: (g) => `${n0(g.receipts)} / ${n0(g.tx)}` },
+      { t: 'Amount differs', n: 1, f: (g) => g.amount_differs ? `<span class="bad">${g.amount_differs}</span>` : '0' },
+      { t: '', f: (g) => `<button class="ghost sm noprint" data-rmg="${esc(g.group_id)}">Remove</button>` }], work,
+      { empty: 'No working group under this vendor yet. Tap "+ Add group".', foot: ['Total since 22 Dec', n0(sum(work, 'tx')), n0(sum(work, 'pkr')), n0(sum(work, 'sar_vendor')), n0(sum(work, 'receipts')), n0(sum(work, 'amount_differs')), ''] }) +
+    `<p class="mute" style="font-size:13px">Step 3 · tap a group to see every transaction sent to it and which customer it belongs to.</p>
+    <div id="fullledger"></div>`;
 };
+
 // one vendor WhatsApp group: every transaction sent to it and the customer it belongs to (track & trace)
 let VG_DAY = '';
 V.vgroup = async (arg) => {
@@ -543,7 +557,8 @@ V.vendor.after = (el) => {
     });
     return;
   }
-  $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur));
+  const fl = $('[data-full]', el); if (fl) fl.onclick = () => busy(fl, async () => { $('#fullledger', el).innerHTML = `<h3 style="margin:24px 0 10px">Full ledger</h3><div class="khata">${await vendorKhata(code)}</div>`;
+    $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur)); $('#fullledger', el).scrollIntoView({ behavior: 'smooth' }); });
   $$('[data-rmg]', el).forEach((b) => b.onclick = () => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; }
     busy(b, async () => { await api('vendor_group_assign', { group_id: b.dataset.rmg, vendor_code: null }); toast('Group removed (you can undo in Changes)'); render(); }); });
   $('[data-renv]', el).onclick = () => modal('Rename vendor', `<form id="frv"><label for="vn2">Name</label><input id="vn2" maxlength="80" required value="${esc(d.list.find((x) => x.code === code).name)}">
