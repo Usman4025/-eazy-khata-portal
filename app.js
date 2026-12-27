@@ -66,7 +66,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -136,27 +136,28 @@ const V = {};
 let PACKAGES = null;
 async function needPackages() { if (!PACKAGES) PACKAGES = (await api('packages')).list.filter((p) => p.active); }
 const isOwner = () => ME?.role === 'owner';
-async function addTx(code, kind) {
+async function addTx(code, kind, pre = {}) {
   await needCustomers(); await needPackages();
   modal('Add missing transaction', `
     <form id="ftx">
       <label for="tc">Customer</label><select id="tc">${custOpts(code)}</select>
-      <div class="row"><div><label for="td">Date</label><input id="td" type="date" value="${today()}" required></div><div><label for="tt">Time</label><input id="tt" type="time" value="${nowTime()}" required></div></div>
+      <div class="row"><div><label for="td">Date</label><input id="td" type="date" value="${esc(pre.date || today())}" required></div><div><label for="tt">Time</label><input id="tt" type="time" value="${esc(pre.time || nowTime())}" required></div></div>
       <label for="tk">Type</label><select id="tk"><option value="transfer">Transfer (PKR)</option><option value="package">PK package</option><option value="adjustment">Adjustment (SAR)</option></select>
-      <div data-k="transfer"><div class="row"><div><label for="tp">PKR amount</label><input id="tp" type="number" min="1" inputmode="numeric"></div>
+      <div data-k="transfer"><div class="row"><div><label for="tp">PKR amount</label><input id="tp" type="number" min="1" inputmode="numeric" value="${esc(pre.pkr || '')}"></div>
         <div><label for="tr">Rate (empty = rate at that time)</label><input id="tr" type="number" step="0.01" inputmode="decimal"></div></div></div>
       <div data-k="package" hidden><div class="row"><div><label for="tpk">Package</label><select id="tpk">${PACKAGES.map((p) => `<option value="${p.id}">${esc(p.label || p.name)}</option>`).join('')}</select></div>
         <div><label for="tq">Quantity</label><input id="tq" type="number" min="1" value="1"></div><div><label for="tps">Price SAR (empty = plan)</label><input id="tps" type="number" step="0.01"></div></div></div>
       <div data-k="adjustment" hidden><label for="ts">SAR (+ adds to due, - reduces)</label><input id="ts" type="number" step="0.01"></div>
-      <label for="tx">Details (account / what it was)</label><input id="tx" maxlength="200">
-      <label for="tw">Reason</label><input id="tw" maxlength="300" placeholder="e.g. customer sent picture only, not written in group" required>
+      <label for="tx">Details (account / what it was)</label><input id="tx" maxlength="200" value="${esc(pre.text || '')}">
+      <label for="tw">Reason</label><input id="tw" maxlength="300" placeholder="e.g. customer sent picture only, not written in group" value="${esc(pre.reason || '')}" required>
       <div style="margin-top:14px"><button type="submit">Add to ledger</button></div>
     </form>`, (b) => {
     const k = $('#tk', b); k.onchange = () => $$('[data-k]', b).forEach((d) => d.hidden = d.dataset.k !== k.value);
     if (kind) { k.value = kind; k.onchange(); }
     $('#ftx', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
-      await api('tx_add', { code: $('#tc', b).value, date: $('#td', b).value, time: $('#tt', b).value, kind: k.value, pkr: $('#tp', b).value, rate: $('#tr', b).value,
+      const added = await api('tx_add', { code: $('#tc', b).value, date: $('#td', b).value, time: $('#tt', b).value, kind: k.value, pkr: $('#tp', b).value, rate: $('#tr', b).value,
         package_id: $('#tpk', b).value, qty: $('#tq', b).value, price_sar: $('#tps', b).value, sar: $('#ts', b).value, text: $('#tx', b).value, reason: $('#tw', b).value });
+      if (pre.after) await pre.after(added);
       dlg.close(); toast('Added to the ledger'); render();
     }); };
   });
@@ -345,7 +346,8 @@ async function customerKhata(code) {
     if (l.pkr) s += `<span class="lm"><br>${n0(l.pkr)} PKR ÷ ${esc(l.rate ?? '?')}</span>`;
     if (t.kind === 'transfer' && t.status === 'active') {
       const x = TR[t.id];
-      if (x) s += `<span class="lm"><br>↳ Vendor: <b>${esc(x.group_name || '')}</b> (${esc(x.vendor_code || '')}) ${ts(x.vendor_at).split(', ').pop()}${x.receipt_at ? ' · <span class="good">vendor receipt ✓</span>' : ' · <span class="bad">no vendor receipt yet</span>'}${x.matched_by === 'account (amount differs)' && x.vendor_pkr ? ` · <span class="bad">vendor amount ${n0(x.vendor_pkr)}</span>` : ''}</span>`;
+      if (x && x.cr_status) s += `<span class="lm"><br>↳ Our receipt: ${x.cr_status === 'match' ? '<span class="good">receipt ✓</span>' : x.cr_status === 'differs' ? `<span class="bad">receipt shows ${n0(x.cr_pkr)} PKR</span>` : `<span class="mute">receipt unclear (${n0(x.cr_pkr)})</span>`}</span>`;
+      if (x && x.vendor_at) s += `<span class="lm"><br>↳ Vendor: <b>${esc(x.group_name || '')}</b> (${esc(x.vendor_code || '')}) ${ts(x.vendor_at).split(', ').pop()}${x.receipt_at ? ' · <span class="good">vendor receipt ✓</span>' : ' · <span class="bad">no vendor receipt yet</span>'}${x.matched_by === 'account (amount differs)' && x.vendor_pkr ? ` · <span class="bad">vendor amount ${n0(x.vendor_pkr)}</span>` : ''}</span>`;
       else s += `<span class="lm"><br>↳ <span class="mute">not found in a vendor group yet</span></span>`;
     }
     return pre + s + ` <button class="ghost sm noprint" data-tx="${l.i}">Edit</button>`;
@@ -427,18 +429,30 @@ async function vendorKhata(code) {
 }
 
 V.check = async () => {
-  const rows = await api('to_check');
-  V.check.rows = rows;
-  return `<div class="head"><h2>To check</h2><span class="mute">Package orders to choose, lines the AI check flagged, transfers without rate</span></div>
+  const [rows, media] = await Promise.all([api('to_check'), api('mreview_list').catch(() => [])]);
+  V.check.rows = rows; V.check.media = media;
+  return `<div class="head"><h2>To check</h2><span class="mute">Package orders to choose, lines the AI check flagged (also receipt pictures with a different amount), transfers without rate</span></div>
   <div class="btns noprint" style="margin-bottom:14px"><button class="y" data-add>+ Add missing transaction</button></div>
   ${table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name)}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.status === 'review' ? 'Package order: choose package' : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
-    { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}`;
+    { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}
+  <div class="head" style="margin-top:26px"><h3 style="margin:0">Pictures &amp; voice notes from customers (${media.length})</h3><span class="mute">Read by your own server. They may be a request that was never typed: add it, or mark it as not a request.</span></div>
+  ${media.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
+    { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : '🖼 Picture' },
+    { t: 'What it says', f: (r) => `<span style="font-size:13px">${esc(String(r.read_text || '').replace(/\s+/g, ' ').slice(0, 220))}</span>${r.account ? `<br><small class="mute">Account: ${esc(r.account)}</small>` : ''}` },
+    { t: 'Amount heard', n: 1, f: (r) => r.suggested_pkr ? n0(r.suggested_pkr) : '' },
+    { t: '', f: (r, i) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], media) : '<p class="mute">Nothing here. 👍</p>'}`;
 };
 V.check.after = (el) => {
   $('[data-add]', el).onclick = () => addTx();
   $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
+  $$('[data-madd]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.media.find((x) => String(x.message_id) === bt.dataset.madd);
+    addTx(r.code, 'transfer', { date: r.date, time: r.time, pkr: r.suggested_pkr ? Math.round(r.suggested_pkr) : '', text: String(r.account || r.read_text || '').slice(0, 200),
+      reason: r.kind === 'voice' ? 'customer asked in a voice note' : 'customer sent account details as a picture',
+      after: async (added) => { await api('mreview_done', { message_id: r.message_id, result: 'added', tx_id: added && added.id }); } }); });
+  $$('[data-mno]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.media.find((x) => String(x.message_id) === bt.dataset.mno);
+    busy(bt, async () => { await api('mreview_done', { message_id: r.message_id, result: 'dismissed' }); toast('Marked: not a request'); render(); }); });
 };
 
 V.customers = async () => {
