@@ -66,7 +66,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -339,6 +339,7 @@ async function customerKhata(code) {
     if (t.source === 'portal') s += ' <span class="pill">added</span>';
     if (t.special_rate) s += ' <span class="pill y">special rate</span>';
     if (t.edited_by && t.source !== 'portal') s += ' <span class="pill">fixed</span>';
+    if (t.status === 'pending') s += ' <span class="pill y" title="not in the balance until the vendor receipt confirms it">⏳ waiting for vendor receipt</span>';
     if (l.ok) s += ' <span class="good" title="receipt picture read and matches">✓</span>';
     if (t.kind === 'transfer' && t.rate == null && t.status === 'active') s += ' <span class="pill r">no rate</span>';
     if (t.ai_flag && t.status === 'active' && !t.edited_by) s += `<br><span class="bad" style="font-size:13px">AI check: ${esc(t.ai_flag)}${t.ai_suggested_pkr ? ` (suggests ${n0(t.ai_suggested_pkr)})` : ''}</span>`;
@@ -429,14 +430,20 @@ async function vendorKhata(code) {
 }
 
 V.check = async () => {
-  const [rows, media] = await Promise.all([api('to_check'), api('mreview_list').catch(() => [])]);
-  V.check.rows = rows; V.check.media = media;
+  const [rows, media, pend] = await Promise.all([api('to_check'), api('mreview_list').catch(() => []), api('pending_list').catch(() => [])]);
+  V.check.rows = rows; V.check.media = media; V.check.pend = pend;
   return `<div class="head"><h2>To check</h2><span class="mute">Package orders to choose, lines the AI check flagged (also receipt pictures with a different amount), transfers without rate</span></div>
   <div class="btns noprint" style="margin-bottom:14px"><button class="y" data-add>+ Add missing transaction</button></div>
   ${table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name)}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.status === 'review' ? `${r.note && /package chosen/i.test(r.note) ? esc(r.note) : 'Package order: choose package'}${r.ai_flag ? `<br><span class="bad">${esc(r.ai_flag)}</span>` : ''}` : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}
+  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful) after 2 hours, or the receipt is different. Confirm it, or open it to fix the amount.</span></div>
+  ${pend.length ? table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><small class="mute">${esc(r.hours)} h ago</small>` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
+    { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
+    { t: 'Why', f: (r) => r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>` : r.cr_status === 'unclear' ? `Receipt unclear (${n0(r.cr_pkr)} PKR)` : r.cr_status === 'differs' ? `<span class="bad">Receipt shows ${n0(r.cr_pkr)} PKR</span>` : 'No matching receipt yet' },
+    { t: 'PKR', n: 1, f: (r) => n0(r.pkr) },
+    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pedit="${r.id}">Open</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
   <div class="head" style="margin-top:26px"><h3 style="margin:0">Pictures &amp; voice notes from customers (${media.length})</h3><span class="mute">Read by your own server. They may be a request that was never typed: add it, or mark it as not a request.</span></div>
   ${media.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : '🖼 Picture' },
@@ -446,6 +453,10 @@ V.check = async () => {
 };
 V.check.after = (el) => {
   $('[data-add]', el).onclick = () => addTx();
+  $$('[data-pok]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
+    busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pok), reason: 'confirmed by accountant (no matching vendor receipt)' }); toast('Confirmed: added to the ledger'); render(); }); });
+  $$('[data-pedit]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.pend.find((x) => String(x.id) === bt.dataset.pedit);
+    editTx({ ...r, kind: 'transfer', status: 'pending', qty: 1 }); });
   $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
   $$('[data-madd]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.media.find((x) => String(x.message_id) === bt.dataset.madd);
     addTx(r.code, 'transfer', { date: r.date, time: r.time, pkr: r.suggested_pkr ? Math.round(r.suggested_pkr) : '', text: String(r.account || r.read_text || '').slice(0, 200),
