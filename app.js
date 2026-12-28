@@ -176,8 +176,8 @@ async function editTx(tx) {
         <p class="mute" style="font-size:13px">Now: ${n0(tx.pkr)} PKR ÷ ${esc(tx.rate ?? 'no rate')} = ${n2(tx.sar)} SAR. A special rate changes only this line.</p>`}
       <label for="ew">Reason (the AI learns from it)</label><input id="ew" maxlength="300" required placeholder="e.g. customer wrote 864k but meant 864,000">
       <div class="btns" style="margin-top:14px"><button type="submit">Save change</button>${tx.ai_flag && tx.status !== 'review' ? '<button type="button" class="ghost" id="eok">It is correct</button>' : ''}
-        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : isOwner() ? '<button type="button" class="ghost" id="evoid">Remove (not a transfer)</button>' : ''}</div>
-      ${!isOwner() && tx.status !== 'void' ? '<p class="mute" style="font-size:13px">Only the admin can remove a transaction. If it is wrong, write the right amount, or tell the admin.</p>' : ''}
+        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : isOwner() ? '<button type="button" class="ghost" id="evoid">Remove (not a transfer)</button>' : ['pending', 'review'].includes(tx.status) ? '<button type="button" class="ghost" id="ebin">Not valid (put in bin)</button>' : ''}</div>
+      ${!isOwner() && tx.status !== 'void' && !['pending', 'review'].includes(tx.status) ? '<p class="mute" style="font-size:13px">Only the admin can remove a transaction. If it is wrong, write the right amount, or tell the admin.</p>' : ''}
     </form>`, (b) => {
     const send = (extra) => busy(null, async () => {
       if (!$('#ew', b).value.trim()) return toast('Write the reason first');
@@ -188,6 +188,10 @@ async function editTx(tx) {
       : { pkr: $('#ep', b).value != tx.pkr ? $('#ep', b).value : '', rate: $('#er', b).value }); };
     if ($('#evoid', b)) $('#evoid', b).onclick = () => send({ status: 'void' });
     if ($('#erst', b)) $('#erst', b).onclick = () => send({ status: 'active' });
+    if ($('#ebin', b)) $('#ebin', b).onclick = () => busy(null, async () => {
+      if (!$('#ew', b).value.trim()) return toast('Write the reason first');
+      await api('pending_confirm', { id: tx.id, decision: 'not_valid', reason: $('#ew', b).value }); dlg.close(); toast('Put in the bin: not in the ledger. Restore line brings it back.'); render();
+    });
   });
 }
 async function shareStatement(code) {
@@ -438,12 +442,12 @@ V.check = async () => {
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.status === 'review' ? `${r.note && /package chosen/i.test(r.note) ? esc(r.note) : 'Package order: choose package'}${r.ai_flag ? `<br><span class="bad">${esc(r.ai_flag)}</span>` : ''}` : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}
-  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful; 2-3 receipts that add up also count) after 2 hours, or the receipt is different. Confirm it, Set aside if the check is wrong, or Open to fix the amount.</span></div>
+  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful; 2-3 receipts that add up also count) after 2 hours, or the receipt is different. Confirm it, Set aside if the check is wrong, Open to fix the amount, or Not valid to put a wrong one in the bin (Restore line brings it back).</span></div>
   ${pend.length ? table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><small class="mute">${esc(r.hours)} h ago</small>` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>` : r.cr_status === 'unclear' ? `Receipt unclear (${n0(r.cr_pkr)} PKR)` : r.cr_status === 'differs' ? `<span class="bad">Receipt shows ${n0(r.cr_pkr)} PKR</span>` : 'No matching receipt yet' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) },
-    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
+    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button> <button class="ghost sm" data-pbin="${r.id}" title="Wrong transaction: put it in the bin (can be restored)">Not valid</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
   <div class="head" style="margin-top:26px"><h3 style="margin:0">Pictures &amp; voice notes from customers (${media.length})</h3><span class="mute">Read by your own server. They may be a request that was never typed: add it, or mark it as not a request.</span></div>
   ${media.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : '🖼 Picture' },
@@ -457,6 +461,9 @@ V.check.after = (el) => {
     busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pok), reason: 'confirmed by accountant (no matching vendor receipt)' }); toast('Confirmed: added to the ledger'); render(); }); });
   $$('[data-pside]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
     busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pside), decision: 'set_aside', reason: 'set aside by accountant: the receipt check was wrong, transaction is correct' }); toast('Set aside: counted in the ledger'); render(); }); });
+  $$('[data-pbin]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
+    if (bt.dataset.sure !== '1') { bt.dataset.sure = '1'; bt.textContent = 'Tap again: to bin'; return; }
+    busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pbin), decision: 'not_valid', reason: 'not valid: wrong transaction (accountant)' }); toast('Put in the bin: not in the ledger. Restore line brings it back.'); render(); }); });
   $$('[data-pedit]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.pend.find((x) => String(x.id) === bt.dataset.pedit);
     editTx({ ...r, kind: 'transfer', status: 'pending', qty: 1 }); });
   $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
