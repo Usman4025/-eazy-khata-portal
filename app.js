@@ -494,6 +494,7 @@ V.vendor = async (arg) => {
   }
   const d = await api('stmt_detail', { code: arg }); V.vendor.d = d;
   const work = d.groups.filter((g) => !g.statement_only), stg = d.groups.filter((g) => g.statement_only);
+  if (d.days.some((x) => x.dues.some((y) => y.gid === '__packages'))) work.push({ group_id: '__packages', group_name: 'Packages (at his package rates)' });
   let bal = d.opening; const rows = [];
   for (const day of d.days) {
     const due = day.dues.reduce((x, y) => x + Number(y.due || 0), 0), paid = Number(day.statement?.paid_sar || 0);
@@ -512,7 +513,7 @@ V.vendor = async (arg) => {
   <div class="btns noprint" style="margin-bottom:12px"><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
   <h3 style="margin:0 0 10px">Daily statement</h3>` +
   table([{ t: 'Day', f: (r) => dshow(r.d) }, { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'Old due', n: 1, f: (r) => n0(r.hisOpen ?? r.open) },
-    ...work.map((g) => ({ t: esc(g.group_name), n: 1, f: (r) => { const x = r.dues.find((y) => y.gid === g.group_id); return x ? `<a href="#vgroup-${encodeURIComponent(g.group_id)}">${n0(x.due)}</a>` : ''; } })),
+    ...work.map((g) => ({ t: esc(g.group_name), n: 1, f: (r) => { const x = r.dues.find((y) => y.gid === g.group_id); return x ? (g.group_id === '__packages' ? n0(x.due) : `<a href="#vgroup-${encodeURIComponent(g.group_id)}">${n0(x.due)}</a>`) : ''; } })),
     { t: 'Groups total', n: 1, f: (r) => `<b>${n0(r.due)}</b>` },
     { t: 'His total today', n: 1, f: (r) => r.hisTotal != null ? n0(r.hisTotal) : '' },
     { t: 'Not found yet', n: 1, f: (r) => r.gap == null ? '' : `<span class="${Math.abs(r.gap) > 5 ? 'bad' : 'good'}">${n0(r.gap)}</span>` },
