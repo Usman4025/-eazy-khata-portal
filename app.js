@@ -438,12 +438,12 @@ V.check = async () => {
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.status === 'review' ? `${r.note && /package chosen/i.test(r.note) ? esc(r.note) : 'Package order: choose package'}${r.ai_flag ? `<br><span class="bad">${esc(r.ai_flag)}</span>` : ''}` : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}
-  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful) after 2 hours, or the receipt is different. Confirm it, or open it to fix the amount.</span></div>
+  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful; 2-3 receipts that add up also count) after 2 hours, or the receipt is different. Confirm it, Set aside if the check is wrong, or Open to fix the amount.</span></div>
   ${pend.length ? table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><small class="mute">${esc(r.hours)} h ago</small>` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>` : r.cr_status === 'unclear' ? `Receipt unclear (${n0(r.cr_pkr)} PKR)` : r.cr_status === 'differs' ? `<span class="bad">Receipt shows ${n0(r.cr_pkr)} PKR</span>` : 'No matching receipt yet' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) },
-    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pedit="${r.id}">Open</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
+    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
   <div class="head" style="margin-top:26px"><h3 style="margin:0">Pictures &amp; voice notes from customers (${media.length})</h3><span class="mute">Read by your own server. They may be a request that was never typed: add it, or mark it as not a request.</span></div>
   ${media.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : '🖼 Picture' },
@@ -455,6 +455,8 @@ V.check.after = (el) => {
   $('[data-add]', el).onclick = () => addTx();
   $$('[data-pok]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
     busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pok), reason: 'confirmed by accountant (no matching vendor receipt)' }); toast('Confirmed: added to the ledger'); render(); }); });
+  $$('[data-pside]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
+    busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pside), decision: 'set_aside', reason: 'set aside by accountant: the receipt check was wrong, transaction is correct' }); toast('Set aside: counted in the ledger'); render(); }); });
   $$('[data-pedit]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.pend.find((x) => String(x.id) === bt.dataset.pedit);
     editTx({ ...r, kind: 'transfer', status: 'pending', qty: 1 }); });
   $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
