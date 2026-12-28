@@ -162,6 +162,34 @@ async function addTx(code, kind, pre = {}) {
     }); };
   });
 }
+// owner 28 Dec: Credit = PKR and rate -> SAR, lowers the due; Debit = SAR only, raises the due (both saved as an adjustment line, can be fixed or binned)
+async function creditDebit(code, mode) {
+  await needCustomers();
+  const c = CUSTOMERS.find((x) => x.code === code) || {}, cr = mode === 'credit';
+  modal(`${cr ? 'Credit (lowers the due)' : 'Debit (raises the due)'} · ${esc(code)} ${esc(c.name || '')}`, `
+    <form id="fcd">
+      <div class="row"><div><label for="cdd">Date</label><input id="cdd" type="date" value="${today()}" required></div><div><label for="cdt">Time</label><input id="cdt" type="time" value="${nowTime()}" required></div></div>
+      ${cr ? `<div class="row"><div><label for="cdp">PKR amount</label><input id="cdp" type="number" min="1" step="1" inputmode="numeric" required></div>
+        <div><label for="cdr">Rate (PKR per SAR)</label><input id="cdr" type="number" min="50" max="120" step="0.01" inputmode="decimal" value="${esc(c.rate || '')}" required></div></div>
+        <p id="cds" class="mute" style="font-size:15px;margin:6px 0">Credit SAR: -</p>`
+      : `<label for="cdx">SAR amount</label><input id="cdx" type="number" min="0.01" step="0.01" inputmode="decimal" required>`}
+      <label for="cdw">Reason</label><input id="cdw" maxlength="200" required placeholder="${cr ? 'e.g. transfer counted twice / customer due was too high' : 'e.g. old due missing / charge'}">
+      <div style="margin-top:14px"><button type="submit">${cr ? 'Add credit' : 'Add debit'}</button></div>
+    </form>`, (b) => {
+    const calc = () => { const p = Number($('#cdp', b).value), r = Number($('#cdr', b).value); return p > 0 && r > 0 ? Math.round(p / r * 100) / 100 : null; };
+    if (cr) { const up = () => { const v = calc(); $('#cds', b).innerHTML = v ? `Credit SAR: <b>${n2(v)}</b> <span class="mute">(${n0($('#cdp', b).value)} PKR ÷ ${esc($('#cdr', b).value)})</span>` : 'Credit SAR: -'; };
+      $('#cdp', b).oninput = up; $('#cdr', b).oninput = up; }
+    $('#fcd', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
+      const why = $('#cdw', b).value.trim();
+      let sar, txt;
+      if (cr) { sar = calc(); if (!sar) return toast('Write the PKR amount and the rate');
+        txt = `Credit: ${n0($('#cdp', b).value)} PKR ÷ ${$('#cdr', b).value} = ${n2(sar)} SAR · ${why}`; sar = -sar; }
+      else { sar = Math.round(Number($('#cdx', b).value) * 100) / 100; if (!(sar > 0)) return toast('Write the SAR amount'); txt = `Debit: ${n2(sar)} SAR · ${why}`; }
+      await api('tx_add', { code, date: $('#cdd', b).value, time: $('#cdt', b).value, kind: 'adjustment', sar, text: txt.slice(0, 200), reason: (cr ? 'credit: ' : 'debit: ') + why });
+      dlg.close(); toast(cr ? 'Credit added: due is lower' : 'Debit added: due is higher'); render();
+    }); };
+  });
+}
 async function editTx(tx) {
   await needPackages();
   const isPkg = tx.kind === 'package';
@@ -264,7 +292,7 @@ V.ledger = async (arg) => {
   const opts = `<option value="V01" ${sel === 'V01' ? 'selected' : ''}>V01 Mohsin (vendor)</option>` + custOpts(sel);
   const top = `<div class="head"><h2>Ledger</h2><span class="mute">Every transaction with its own rate · running balance</span></div>
     <div class="row noprint" style="margin-bottom:16px"><div><label for="lsel">Customer or vendor</label><select id="lsel">${opts}</select></div>
-    <div class="btns">${sel !== 'V01' ? '<button class="y" data-share>Share</button><button class="ghost" data-add>+ Add</button><button class="ghost" data-corr>+ Correction</button><button class="ghost" data-open>Correct opening due</button><button class="ghost" data-rate>Change rate</button>' : ''}<button class="ghost" data-print>Print</button></div></div>`;
+    <div class="btns">${sel !== 'V01' ? '<button class="y" data-share>Share</button><button class="ghost" data-add>+ Add</button><button class="ghost" data-credit>+ Credit</button><button class="ghost" data-debit>+ Debit</button><button class="ghost" data-open>Correct opening due</button><button class="ghost" data-rate>Change rate</button>' : ''}<button class="ghost" data-print>Print</button></div></div>`;
   return top + `<div class="khata">${sel === 'V01' ? await vendorKhata('V01') : await customerKhata(sel)}</div>`;
 };
 V.ledger.after = (el) => {
@@ -274,7 +302,8 @@ V.ledger.after = (el) => {
   if ($('[data-share]', el)) $('[data-share]', el).onclick = () => shareStatement(code);
   if ($('[data-add]', el)) $('[data-add]', el).onclick = () => addTx(code);
   if ($('[data-rate]', el)) $('[data-rate]', el).onclick = () => changeRate(code);
-  if ($('[data-corr]', el)) $('[data-corr]', el).onclick = () => addTx(code, 'adjustment');
+  if ($('[data-credit]', el)) $('[data-credit]', el).onclick = () => creditDebit(code, 'credit');
+  if ($('[data-debit]', el)) $('[data-debit]', el).onclick = () => creditDebit(code, 'debit');
   if ($('[data-open]', el)) $('[data-open]', el).onclick = () => openingDue(code);
   $$('[data-tx]', el).forEach((b) => b.onclick = () => editTx(V.ledger.tx[b.dataset.tx]));
   $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur));
@@ -326,7 +355,8 @@ async function customerKhata(code) {
       const m = it.kind === 'transfer' && live ? rec.find((x) => !x.used && d10(x.business_date) === dk && Number(x.pkr) === Number(it.pkr)) : null;
       if (m) m.used = true;
       txs.push(it);
-      lines.push({ k: 'tx', d: dk, time: it.time, tx: it, i: txs.length - 1, ok: !!m, pkr: it.kind === 'transfer' ? it.pkr : null, rate: it.kind === 'transfer' ? it.rate : null, dr: live ? it.sar : null, bal });
+      const isCr = it.kind === 'adjustment' && Number(it.sar) < 0;
+      lines.push({ k: 'tx', d: dk, time: it.time, tx: it, i: txs.length - 1, ok: !!m, pkr: it.kind === 'transfer' ? it.pkr : null, rate: it.kind === 'transfer' ? it.rate : null, dr: live && !isCr ? it.sar : null, cr: live && isCr ? -Number(it.sar) : null, bal });
     }
     if (day.business_date) { bal = Number(day.balance_sar); lines.push({ k: 'day', d: dk, t: `Day total · ${cnt} lines`, pkr: day.pkr, dr: day.sar, cr: day.paid_sar, bal }); }
   }
@@ -338,7 +368,7 @@ async function customerKhata(code) {
     if (l.k !== 'tx') return pre + (l.k === 'pay' ? esc(l.t) : `<b>${esc(l.t)}</b>`) + (l.k === 'day' && l.pkr ? `<span class="lm"><br>${n0(l.pkr)} PKR</span>` : '');
     const t = l.tx;
     let s = t.kind === 'package' ? `Package: ${t.package ? esc(t.package) + ' ×' + esc(t.qty) : '<span class="bad">choose package</span>'} <span class="mute">${esc(String(t.text || '').slice(0, 60))}</span>`
-      : t.kind === 'adjustment' ? `Adjustment: ${esc(t.text || t.note || '')}` : esc(String(t.text || '').replace(/\s+/g, ' ').slice(0, 80));
+      : t.kind === 'adjustment' ? `${Number(t.sar) < 0 ? '<b>Credit</b>' : '<b>Debit</b>'}: ${esc(String(t.text || t.note || '').replace(/^(Credit|Debit): /, ''))}` : esc(String(t.text || '').replace(/\s+/g, ' ').slice(0, 80));
     if (t.wallet) s += ` <span class="pill">${esc(t.wallet)}</span>`;
     if (t.source === 'portal') s += ' <span class="pill">added</span>';
     if (t.special_rate) s += ' <span class="pill y">special rate</span>';
