@@ -142,12 +142,12 @@ async function addTx(code, kind, pre = {}) {
     <form id="ftx">
       <label for="tc">Customer</label><select id="tc">${custOpts(code)}</select>
       <div class="row"><div><label for="td">Date</label><input id="td" type="date" value="${esc(pre.date || today())}" required></div><div><label for="tt">Time</label><input id="tt" type="time" value="${esc(pre.time || nowTime())}" required></div></div>
-      <label for="tk">Type</label><select id="tk"><option value="transfer">Transfer (PKR)</option><option value="package">PK package</option><option value="adjustment">Adjustment (SAR)</option></select>
+      <label for="tk">Type</label><select id="tk"><option value="transfer">Transfer (PKR)</option><option value="package">PK package</option><option value="adjustment">Credit / Debit (SAR)</option></select>
       <div data-k="transfer"><div class="row"><div><label for="tp">PKR amount</label><input id="tp" type="number" min="1" inputmode="numeric" value="${esc(pre.pkr || '')}"></div>
         <div><label for="tr">Rate (empty = rate at that time)</label><input id="tr" type="number" step="0.01" inputmode="decimal"></div></div></div>
       <div data-k="package" hidden><div class="row"><div><label for="tpk">Package</label><select id="tpk">${PACKAGES.map((p) => `<option value="${p.id}">${esc(p.label || p.name)}</option>`).join('')}</select></div>
         <div><label for="tq">Quantity</label><input id="tq" type="number" min="1" value="1"></div><div><label for="tps">Price SAR (empty = plan)</label><input id="tps" type="number" step="0.01"></div></div></div>
-      <div data-k="adjustment" hidden><label for="ts">SAR (+ adds to due, - reduces)</label><input id="ts" type="number" step="0.01"></div>
+      <div data-k="adjustment" hidden><label for="ts">SAR: + credit (raises the due), - debit (lowers the due)</label><input id="ts" type="number" step="0.01"></div>
       <label for="tx">Details (account / what it was)</label><input id="tx" maxlength="200" value="${esc(pre.text || '')}">
       <label for="tw">Reason</label><input id="tw" maxlength="300" placeholder="e.g. customer sent picture only, not written in group" value="${esc(pre.reason || '')}" required>
       <div style="margin-top:14px"><button type="submit">Add to ledger</button></div>
@@ -162,31 +162,32 @@ async function addTx(code, kind, pre = {}) {
     }); };
   });
 }
-// owner 28 Dec: Credit = PKR and rate -> SAR, lowers the due; Debit = SAR only, raises the due (both saved as an adjustment line, can be fixed or binned)
+// owner 29 Dec (his books): customer entries are CREDIT (raise the due), money paid is DEBIT (lowers the due)
+// Credit = PKR and rate -> SAR, or SAR directly; Debit = SAR. Both saved as an adjustment line (+ credit, - debit).
 async function creditDebit(code, mode) {
   await needCustomers();
   const c = CUSTOMERS.find((x) => x.code === code) || {}, cr = mode === 'credit';
-  modal(`${cr ? 'Credit (lowers the due)' : 'Debit (raises the due)'} · ${esc(code)} ${esc(c.name || '')}`, `
+  modal(`${cr ? 'Credit (raises the due)' : 'Debit (lowers the due)'} · ${esc(code)} ${esc(c.name || '')}`, `
     <form id="fcd">
       <div class="row"><div><label for="cdd">Date</label><input id="cdd" type="date" value="${today()}" required></div><div><label for="cdt">Time</label><input id="cdt" type="time" value="${nowTime()}" required></div></div>
-      ${cr ? `<div class="row"><div><label for="cdp">PKR amount</label><input id="cdp" type="number" min="1" step="1" inputmode="numeric" required></div>
-        <div><label for="cdr">Rate (PKR per SAR)</label><input id="cdr" type="number" min="50" max="120" step="0.01" inputmode="decimal" value="${esc(c.rate || '')}" required></div></div>
+      ${cr ? `<div class="row"><div><label for="cdp">PKR amount</label><input id="cdp" type="number" min="1" step="1" inputmode="numeric"></div>
+        <div><label for="cdr">Rate (PKR per SAR)</label><input id="cdr" type="number" min="50" max="120" step="0.01" inputmode="decimal" value="${esc(c.rate || '')}"></div></div>
+        <label for="cdx">or SAR amount directly</label><input id="cdx" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="leave empty when you use PKR and rate">
         <p id="cds" class="mute" style="font-size:15px;margin:6px 0">Credit SAR: -</p>`
-      : `<label for="cdx">SAR amount</label><input id="cdx" type="number" min="0.01" step="0.01" inputmode="decimal" required>`}
-      <label for="cdw">Reason</label><input id="cdw" maxlength="200" required placeholder="${cr ? 'e.g. transfer counted twice / customer due was too high' : 'e.g. old due missing / charge'}">
+      : `<label for="cdx">SAR amount paid</label><input id="cdx" type="number" min="0.01" step="0.01" inputmode="decimal" required>`}
+      <label for="cdw">Reason</label><input id="cdw" maxlength="200" required placeholder="${cr ? 'e.g. transfer not written in the group' : 'e.g. customer paid cash in the office'}">
       <div style="margin-top:14px"><button type="submit">${cr ? 'Add credit' : 'Add debit'}</button></div>
     </form>`, (b) => {
-    const calc = () => { const p = Number($('#cdp', b).value), r = Number($('#cdr', b).value); return p > 0 && r > 0 ? Math.round(p / r * 100) / 100 : null; };
-    if (cr) { const up = () => { const v = calc(); $('#cds', b).innerHTML = v ? `Credit SAR: <b>${n2(v)}</b> <span class="mute">(${n0($('#cdp', b).value)} PKR ÷ ${esc($('#cdr', b).value)})</span>` : 'Credit SAR: -'; };
-      $('#cdp', b).oninput = up; $('#cdr', b).oninput = up; }
+    const calc = () => { const x = Number($('#cdx', b).value); if (x > 0) return { sar: Math.round(x * 100) / 100 };
+      if (!cr) return null; const p = Number($('#cdp', b).value), r = Number($('#cdr', b).value); return p > 0 && r > 0 ? { sar: Math.round(p / r * 100) / 100, p, r } : null; };
+    if (cr) { const up = () => { const v = calc(); $('#cds', b).innerHTML = v ? `Credit SAR: <b>${n2(v.sar)}</b>${v.p ? ` <span class="mute">(${n0(v.p)} PKR ÷ ${esc(v.r)})</span>` : ''}` : 'Credit SAR: -'; };
+      ['#cdp', '#cdr', '#cdx'].forEach((q) => $(q, b).oninput = up); }
     $('#fcd', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => {
-      const why = $('#cdw', b).value.trim();
-      let sar, txt;
-      if (cr) { sar = calc(); if (!sar) return toast('Write the PKR amount and the rate');
-        txt = `Credit: ${n0($('#cdp', b).value)} PKR ÷ ${$('#cdr', b).value} = ${n2(sar)} SAR · ${why}`; sar = -sar; }
-      else { sar = Math.round(Number($('#cdx', b).value) * 100) / 100; if (!(sar > 0)) return toast('Write the SAR amount'); txt = `Debit: ${n2(sar)} SAR · ${why}`; }
-      await api('tx_add', { code, date: $('#cdd', b).value, time: $('#cdt', b).value, kind: 'adjustment', sar, text: txt.slice(0, 200), reason: (cr ? 'credit: ' : 'debit: ') + why });
-      dlg.close(); toast(cr ? 'Credit added: due is lower' : 'Debit added: due is higher'); render();
+      const why = $('#cdw', b).value.trim(), v = calc();
+      if (!v) return toast(cr ? 'Write PKR and rate, or the SAR amount' : 'Write the SAR amount');
+      const txt = cr ? `Credit: ${v.p ? `${n0(v.p)} PKR ÷ ${v.r} = ` : ''}${n2(v.sar)} SAR · ${why}` : `Debit: ${n2(v.sar)} SAR paid · ${why}`;
+      await api('tx_add', { code, date: $('#cdd', b).value, time: $('#cdt', b).value, kind: 'adjustment', sar: cr ? v.sar : -v.sar, text: txt.slice(0, 200), reason: (cr ? 'credit: ' : 'debit: ') + why });
+      dlg.close(); toast(cr ? 'Credit added: due is higher' : 'Debit added: due is lower'); render();
     }); };
   });
 }
@@ -368,7 +369,7 @@ async function customerKhata(code) {
     if (l.k !== 'tx') return pre + (l.k === 'pay' ? esc(l.t) : `<b>${esc(l.t)}</b>`) + (l.k === 'day' && l.pkr ? `<span class="lm"><br>${n0(l.pkr)} PKR</span>` : '');
     const t = l.tx;
     let s = t.kind === 'package' ? `Package: ${t.package ? esc(t.package) + ' ×' + esc(t.qty) : '<span class="bad">choose package</span>'} <span class="mute">${esc(String(t.text || '').slice(0, 60))}</span>`
-      : t.kind === 'adjustment' ? `${Number(t.sar) < 0 ? '<b>Credit</b>' : '<b>Debit</b>'}: ${esc(String(t.text || t.note || '').replace(/^(Credit|Debit): /, ''))}` : esc(String(t.text || '').replace(/\s+/g, ' ').slice(0, 80));
+      : t.kind === 'adjustment' ? `${Number(t.sar) < 0 ? '<b>Debit</b>' : '<b>Credit</b>'}: ${esc(String(t.text || t.note || '').replace(/^(Credit|Debit): /, ''))}` : esc(String(t.text || '').replace(/\s+/g, ' ').slice(0, 80));
     if (t.wallet) s += ` <span class="pill">${esc(t.wallet)}</span>`;
     if (t.source === 'portal') s += ' <span class="pill">added</span>';
     if (t.special_rate) s += ' <span class="pill y">special rate</span>';
@@ -396,15 +397,15 @@ async function customerKhata(code) {
       <div style="grid-column:1/-1"><small class="mute">Rate history</small><div style="font-size:14px">${esc(hist || '-')}</div></div>
       ${d.plan.length ? `<div style="grid-column:1/-1"><small class="mute">Package rate plan${d.plan[0]?.plan_name ? ': ' + esc(d.plan[0].plan_name) : ''}</small><div style="font-size:14px">${d.plan.map((p) => `${esc(p.label)} ${n2(p.price_sar)} SAR`).join(' · ')}</div></div>` : ''}
     </div>
-    <div class="kpis"><div><small>Opening due 22 Dec</small><strong>${n0(c.opening_balance)} SAR</strong></div><div><small>Sale (Dr)</small><strong>${n0(sale)} SAR</strong></div>
-      <div><small>Paid (Cr)</small><strong>${n0(paid)} SAR</strong></div><div class="y"><small>Remaining due</small><strong>${n0(bal)} SAR</strong></div></div>
+    <div class="kpis"><div><small>Opening due 22 Dec</small><strong>${n0(c.opening_balance)} SAR</strong></div><div><small>Credit (customer entries)</small><strong>${n0(sale)} SAR</strong></div>
+      <div><small>Debit (paid)</small><strong>${n0(paid)} SAR</strong></div><div class="y"><small>Remaining due</small><strong>${n0(bal)} SAR</strong></div></div>
     ${flagged ? `<div class="alert">${flagged} line(s) need a look (yellow). Tap <b>Edit</b> to fix the amount, set a special rate or remove a line that is not a transfer.</div>` : ''}` +
     table([
       { t: 'Date', f: (l) => l.k === 'day' || l.k === 'open' ? `<b>${dshow(l.d)}</b>` : dshow(l.d), c: () => 'ld' }, { t: 'Time', f: (l) => esc(l.time || ''), c: () => 'ld' },
       { t: 'Details', f: det }, { t: 'PKR', n: 1, f: (l) => l.pkr ? (l.k === 'day' ? `<b>${n0(l.pkr)}</b>` : n0(l.pkr)) : '' },
       { t: 'Rate', n: 1, f: (l) => l.rate ?? '' },
-      { t: 'Sale SAR (Dr)', n: 1, f: (l) => l.dr != null && l.dr !== '' ? (l.k === 'day' ? `<b>${n2(l.dr)}</b>` : n2(l.dr)) : '' },
-      { t: 'Paid SAR (Cr)', n: 1, f: (l) => l.cr ? (l.k === 'day' ? `<b>${n2(l.cr)}</b>` : n2(l.cr)) : '' },
+      { t: 'Credit SAR', n: 1, f: (l) => l.dr != null && l.dr !== '' ? (l.k === 'day' ? `<b>${n2(l.dr)}</b>` : n2(l.dr)) : '' },
+      { t: 'Debit SAR (paid)', n: 1, f: (l) => l.cr ? (l.k === 'day' ? `<b>${n2(l.cr)}</b>` : n2(l.cr)) : '' },
       { t: 'Balance SAR', n: 1, f: (l) => l.k === 'day' || l.k === 'open' ? `<b>${n2(l.bal)}</b>` : `<span class="mute">${n2(l.bal)}</span>` },
     ], [...lines].reverse(), { stack: false, rowCls: (l) => l.k === 'day' || l.k === 'open' ? 'dayrow' : l.k === 'tx' && l.tx.status === 'void' ? 'void' : l.k === 'tx' && (l.tx.status === 'review' || (l.tx.ai_flag && !l.tx.edited_by) || (l.tx.kind === 'transfer' && l.tx.rate == null)) ? 'flag' : '',
       foot: ['', '', 'Total', '', '', n2(sale), n2(paid), n2(bal)] }) +
@@ -518,7 +519,7 @@ V.customers.after = () => {
     const q = $('#cq').value.trim().toLowerCase(), a = $('#ca').value, due = $('#cd').value;
     const rows = CUSTOMERS.filter((c) => (!q || (c.code + ' ' + c.name).toLowerCase().includes(q)) && (!a || c.area === a) && (!due || Number(c.balance_due_sar) > 0.5));
     $('#clist').innerHTML = table([{ t: 'Code', k: 'code' }, { t: 'Customer', k: 'name' }, { t: 'Area', k: 'area' }, { t: 'Rate now', n: 1, f: (r) => r.rate ? Number(r.rate) : '<span class="bad">none</span>' },
-      { t: 'Opening 22 Dec', n: 1, f: (r) => n0(r.opening_balance) }, { t: 'Sale SAR', n: 1, f: (r) => n0(r.total_sar) }, { t: 'Paid SAR', n: 1, f: (r) => n0(r.total_paid_sar) },
+      { t: 'Opening 22 Dec', n: 1, f: (r) => n0(r.opening_balance) }, { t: 'Credit SAR', n: 1, f: (r) => n0(r.total_sar) }, { t: 'Debit SAR (paid)', n: 1, f: (r) => n0(r.total_paid_sar) },
       { t: 'Due SAR', n: 1, f: (r) => `<b>${n0(r.balance_due_sar)}</b>`, c: (r) => cls(r.balance_due_sar) }], rows,
       { click: 1, foot: ['', 'Total', '', '', n0(sum(rows, 'opening_balance')), n0(sum(rows, 'total_sar')), n0(sum(rows, 'total_paid_sar')), n0(sum(rows, 'balance_due_sar'))] });
     $$('#clist tr.click').forEach((tr) => tr.onclick = () => location.hash = 'ledger-' + rows[tr.dataset.i].code);
