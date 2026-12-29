@@ -66,7 +66,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -193,20 +193,21 @@ async function creditDebit(code, mode) {
 }
 async function editTx(tx) {
   await needPackages();
-  const isPkg = tx.kind === 'package';
+  const isPkg = tx.kind === 'package', isAdj = tx.kind === 'adjustment';
   modal(`Fix line · ${dshow(tx.business_date)} ${tx.time || ''}`, `
     <p style="margin-top:8px"><b>${esc(tx.text || '')}</b></p>
     ${tx.ai_flag ? `<div class="alert">AI check: ${esc(tx.ai_flag)}${tx.ai_suggested_pkr ? ` · suggests <b>${n0(tx.ai_suggested_pkr)} PKR</b>` : ''}</div>` : ''}
     <form id="fe">
       ${isPkg ? `<div class="row"><div><label for="epk">Package</label><select id="epk"><option value="">choose…</option>${PACKAGES.map((p) => `<option value="${p.id}" ${p.id == tx.package_id ? 'selected' : ''}>${esc(p.label || p.name)}</option>`).join('')}</select></div>
         <div><label for="eq">Qty</label><input id="eq" type="number" min="1" value="${esc(tx.qty || 1)}"></div><div><label for="eps">Price SAR (empty = plan)</label><input id="eps" type="number" step="0.01"></div></div>`
+      : isAdj ? `<label for="esar">SAR: + credit (raises the due), - debit (lowers the due)</label><input id="esar" type="number" step="0.01" value="${esc(tx.sar ?? '')}">`
       : `<div class="row"><div><label for="ep">PKR amount</label><input id="ep" type="number" min="1" value="${esc(tx.ai_suggested_pkr || tx.pkr || '')}"></div>
         <div><label for="er">Special rate for this line</label><input id="er" type="number" step="0.01" placeholder="${esc(tx.rate || '')}"></div></div>
         <p class="mute" style="font-size:13px">Now: ${n0(tx.pkr)} PKR ÷ ${esc(tx.rate ?? 'no rate')} = ${n2(tx.sar)} SAR. A special rate changes only this line.</p>`}
       <label for="ew">Reason (the AI learns from it)</label><input id="ew" maxlength="300" required placeholder="e.g. customer wrote 864k but meant 864,000">
       <div class="btns" style="margin-top:14px"><button type="submit">Save change</button>${tx.ai_flag && tx.status !== 'review' ? '<button type="button" class="ghost" id="eok">It is correct</button>' : ''}
-        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : isOwner() ? '<button type="button" class="ghost" id="evoid">Remove (not a transfer)</button>' : ['pending', 'review'].includes(tx.status) ? '<button type="button" class="ghost" id="ebin">Not valid (put in bin)</button>' : ''}</div>
-      ${!isOwner() && tx.status !== 'void' && !['pending', 'review'].includes(tx.status) ? '<p class="mute" style="font-size:13px">Only the admin can remove a transaction. If it is wrong, write the right amount, or tell the admin.</p>' : ''}
+        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : '<button type="button" class="ghost" id="evoid">Remove (put in bin)</button>'}</div>
+      ${tx.status !== 'void' ? '<p class="mute" style="font-size:13px">Remove puts the line in the bin: it leaves the ledger but is never deleted. Restore line brings it back.</p>' : ''}
     </form>`, (b) => {
     const send = (extra) => busy(null, async () => {
       if (!$('#ew', b).value.trim()) return toast('Write the reason first');
@@ -214,8 +215,12 @@ async function editTx(tx) {
     });
     if ($('#eok', b)) $('#eok', b).onclick = () => { if (!$('#ew', b).value.trim()) $('#ew', b).value = 'checked: line is correct'; send({}); };
     $('#fe', b).onsubmit = (e) => { e.preventDefault(); send(isPkg ? { package_id: $('#epk', b).value, qty: $('#eq', b).value, price_sar: $('#eps', b).value }
+      : isAdj ? { sar: $('#esar', b).value != tx.sar ? $('#esar', b).value : '' }
       : { pkr: $('#ep', b).value != tx.pkr ? $('#ep', b).value : '', rate: $('#er', b).value }); };
-    if ($('#evoid', b)) $('#evoid', b).onclick = () => send({ status: 'void' });
+    if ($('#evoid', b)) $('#evoid', b).onclick = () => busy(null, async () => {
+      if (!$('#ew', b).value.trim()) return toast('Write the reason first');
+      await api('tx_remove', { id: tx.id, reason: $('#ew', b).value }); dlg.close(); toast('Removed: put in the bin. Restore line brings it back.'); render();
+    });
     if ($('#erst', b)) $('#erst', b).onclick = () => send({ status: 'active' });
     if ($('#ebin', b)) $('#ebin', b).onclick = () => busy(null, async () => {
       if (!$('#ew', b).value.trim()) return toast('Write the reason first');
