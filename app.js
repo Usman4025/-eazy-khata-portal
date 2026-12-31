@@ -66,7 +66,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'ask', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -962,7 +962,7 @@ V.admin = async () => `<div class="head"><h2>Assistant</h2><span class="mute">As
 V.admin.after = () => {
   const ask = (q, btn) => busy(btn, async () => {
     CHAT.push({ role: 'user', content: q }); $('#chat').insertAdjacentHTML('beforeend', `<div class="u">${esc(q)}</div><div class="a mute" id="thinking">Thinking…</div>`);
-    try { const r = await api('assistant', { question: q, history: CHAT.slice(-7, -1) }); CHAT.push({ role: 'assistant', content: r.answer }); }
+    try { const r = await api('ask', { question: q, history: CHAT.slice(-7, -1) }); CHAT.push({ role: 'assistant', content: r.answer }); }
     catch (e) { CHAT.pop(); toast(e.message); }
     render();
   });
@@ -1139,7 +1139,22 @@ async function showApp(fresh) {
   try { ME = await api('me'); } catch (e) { if (!$('#login').hidden) return; return showLogin(e.message); }
   $('#login').hidden = true; $('#app').hidden = false;
   $('#who').textContent = ME.name || ME.email; $('#roleName').textContent = ME.role === 'owner' ? 'admin' : 'accounts';
-  lastUse = Date.now(); render();
+  lastUse = Date.now(); render(); askBar();
+}
+// question bar on every page (owner + accountant): Claude answers about Eazy Khata only, read-only
+let ASK = [];
+function askBar() {
+  const bar = $('#askbar'); if (!bar || bar.dataset.on) return; bar.dataset.on = '1'; bar.hidden = false;
+  const panel = $('#askpanel');
+  const paint = () => { panel.hidden = !ASK.length; panel.innerHTML = ASK.map((m) => `<div class="${m.role === 'user' ? 'q' : 'a'}">${esc(m.content)}</div>`).join(''); panel.scrollTop = panel.scrollHeight; };
+  $('#askclear').onclick = () => { ASK = []; paint(); };
+  $('#askform').onsubmit = async (e) => {
+    e.preventDefault(); const q = $('#askq').value.trim(); if (!q) return;
+    $('#askq').value = ''; ASK.push({ role: 'user', content: q }); ASK.push({ role: 'assistant', content: 'Checking…' }); paint();
+    try { const r = await api('ask', { question: q, history: ASK.slice(0, -2).slice(-6) }); ASK[ASK.length - 1].content = r.answer; }
+    catch (err) { ASK[ASK.length - 1].content = '⚠ ' + err.message; }
+    paint();
+  };
 }
 addEventListener('hashchange', () => ME && render());
 // show / hide the menu: laptop remembers the choice; phone opens it as a slide-out

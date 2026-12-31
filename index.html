@@ -101,6 +101,14 @@ dialog .db{padding:4px 18px 18px;max-height:75vh;overflow:auto}
 .chat .u{align-self:flex-end;background:var(--ink);color:var(--bg)}
 .chat .a{align-self:flex-start;background:var(--soft)}
 .banner{background:var(--acc);color:#141414;padding:8px 16px;font-size:14px;text-align:center}
+
+#askbar{position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--bg);border-top:1px solid var(--plane);padding:8px 12px;box-shadow:0 -4px 16px rgba(0,0,0,.08)}
+#askbar form{display:flex;gap:8px;max-width:980px;margin:0 auto}#askbar input{flex:1;margin:0}#askbar button{white-space:nowrap}
+#askpanel{max-width:980px;margin:0 auto 8px;max-height:46vh;overflow:auto;display:flex;flex-direction:column;gap:8px}
+#askpanel .q{align-self:flex-end;background:var(--acc);color:#141414;padding:8px 12px;border-radius:12px;max-width:85%;white-space:pre-wrap}
+#askpanel .a{align-self:flex-start;background:var(--soft);padding:8px 12px;border-radius:12px;max-width:92%;white-space:pre-wrap}
+#askpanel .t{font-size:12px;color:var(--mute)}#app .shell{padding-bottom:64px}
+@media print{#askbar{display:none}}
 </style>
 </head>
 <body>
@@ -140,6 +148,12 @@ dialog .db{padding:4px 18px 18px;max-height:75vh;overflow:auto}
   </div>
 </section>
 
+
+<div id="askbar" hidden>
+  <div id="askpanel" hidden></div>
+  <form id="askform" autocomplete="off"><input id="askq" maxlength="1000" placeholder="Ask Claude about Eazy Khata… e.g. 808 ka aaj ka due kitna hai?" aria-label="Ask Claude about Eazy Khata">
+    <button type="submit" class="sm">Ask</button><button type="button" class="ghost sm" id="askclear" title="Hide answers">✕</button></form>
+</div>
 <dialog id="dlg"><div class="dh"><h3 id="dlgT"></h3><button class="ghost sm" id="dlgX">Close</button></div><div class="db" id="dlgB"></div></dialog>
 <div class="toast" id="toast" hidden role="status"></div>
 <script src="app.js"></script>
