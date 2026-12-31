@@ -486,10 +486,11 @@ V.check = async () => {
     { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button> <button class="ghost sm" data-pbin="${r.id}" title="Wrong transaction: put it in the bin (can be restored)">Not valid</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
   <div class="head" style="margin-top:26px"><h3 style="margin:0">Pictures &amp; voice notes from customers (${media.length})</h3><span class="mute">Read by your own server. They may be a request that was never typed: add it, or mark it as not a request.</span></div>
   ${media.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
-    { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : '🖼 Picture' },
+    { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : r.kind === 'agent' ? '💵 Agent cash' : '🖼 Picture' },
     { t: 'What it says', f: (r) => `<span style="font-size:13px">${esc(String(r.read_text || '').replace(/\s+/g, ' ').slice(0, 220))}</span>${r.account ? `<br><small class="mute">Account: ${esc(r.account)}</small>` : ''}` },
     { t: 'Amount heard', n: 1, f: (r) => r.suggested_pkr ? n0(r.suggested_pkr) : '' },
-    { t: '', f: (r, i) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], media) : '<p class="mute">Nothing here. 👍</p>'}`;
+    { t: '', f: (r, i) => r.kind === 'agent' ? `<span class="noprint"><button class="ghost sm" data-mno="${r.message_id}">Done (fixed by hand)</button></span>`
+      : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], media) : '<p class="mute">Nothing here. 👍</p>'}`;
 };
 V.check.after = (el) => {
   $('[data-add]', el).onclick = () => addTx();
@@ -508,7 +509,7 @@ V.check.after = (el) => {
       reason: r.kind === 'voice' ? 'customer asked in a voice note' : 'customer sent account details as a picture',
       after: async (added) => { await api('mreview_done', { message_id: r.message_id, result: 'added', tx_id: added && added.id }); } }); });
   $$('[data-mno]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.media.find((x) => String(x.message_id) === bt.dataset.mno);
-    busy(bt, async () => { await api('mreview_done', { message_id: r.message_id, result: 'dismissed' }); toast('Marked: not a request'); render(); }); });
+    busy(bt, async () => { await api('mreview_done', { message_id: r.message_id, result: 'dismissed' }); toast(r.kind === 'agent' ? 'Marked as done' : 'Marked: not a request'); render(); }); });
 };
 
 V.customers = async () => {
