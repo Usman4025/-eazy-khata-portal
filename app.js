@@ -8,6 +8,7 @@ const KEY = 'sb_publishable_VqJ-X9edORuRVI5gRI6FsQ_KFqA3Z3_'; // public key: onl
 const API = SB + '/functions/v1/ek-portal-api?forceFunctionRegion=ap-south-1';
 const REPORTS_API = SB + '/functions/v1/ek-portal-reports?forceFunctionRegion=ap-south-1';
 const MEDIA_API = SB + '/functions/v1/ek-media-worker?forceFunctionRegion=ap-south-1';
+const PAY_API = SB + '/functions/v1/ek-portal-payments?forceFunctionRegion=ap-south-1';
 const DEMO = !!window.DEMO_API;
 if (!DEMO && window.top !== window.self) { document.body.textContent = ''; return; } // never inside someone else's frame
 
@@ -66,7 +67,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'ask', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'ask', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('pay_') ? PAY_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -259,12 +260,12 @@ async function shareStatement(code) {
 
 // ---------- views ----------
 V.dashboard = async () => {
-  const d = await api('dashboard'); const t = d.days[0] || {}, c = d.to_check || {};
-  badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0);
+  const [d, pc] = await Promise.all([api('dashboard'), api('pay_count').catch(() => ({ n: 0 }))]); const t = d.days[0] || {}, c = d.to_check || {};
+  badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0) + (Number(pc.n) || 0);
   const chart = d.days.slice(0, 14).reverse(), max = Math.max(1, ...chart.map((r) => Math.abs(Number(r.net_profit_sar) || 0)));
   return `<div class="head"><h2>${t.business_date ? 'Today ' + dshow(t.business_date) : 'Dashboard'}</h2>
     <div class="btns noprint"><button class="y" data-add>+ Add missing transaction</button></div></div>
-  ${badges.check ? `<div class="alert"><b>${badges.check} line(s) to check</b>: ${n0(c.review)} package order(s) to choose, ${n0(c.flagged)} flagged by the AI check, ${n0(c.no_rate)} without rate. <a href="#check">Open To check</a></div>` : ''}
+  ${badges.check ? `<div class="alert"><b>${badges.check} line(s) to check</b>: ${Number(pc.n) ? `${n0(pc.n)} payment(s) to confirm, ` : ''}${n0(c.review)} package order(s) to choose, ${n0(c.flagged)} flagged by the AI check, ${n0(c.no_rate)} without rate. <a href="#check">Open To check</a></div>` : ''}
   <div class="kpis">
     <div class="y"><small>Market due (customers owe)</small><strong>${n0(d.market_due)} SAR</strong></div>
     <div><small>Sale today</small><strong>${n0(t.sale_sar)} SAR</strong><span class="mute" style="font-size:13px">${n0(t.sale_pkr)} PKR</span></div>
@@ -469,11 +470,24 @@ async function vendorKhata(code) {
     ], [...lines].reverse(), { stack: false, rowCls: (l) => l.k === 'day' || l.k === 'open' ? 'dayrow' : l.warn ? 'flag' : '', foot: ['', '', 'Total', '', '', n2(paid), n2(pur), n2(bal)] });
 }
 
+// payment messages from the staff group and customer groups: the due goes down only after Confirm
+const payBox = (pays) => `<div class="head"><h3 style="margin:0">Payments to confirm${pays ? ` (${pays.length})` : ''}</h3><span class="mute">Payment messages found in the staff group and customer groups. The customer's due goes down only after you press Confirm.</span></div>
+  ${!pays ? '<p class="bad">Could not load the payments. Open this page again.</p>' : pays.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` },
+    { t: 'Customer', f: (r) => r.code ? `${esc(r.code)} ${esc(r.name || '')}` : `<select data-pcode="${r.id}" aria-label="Customer" style="min-width:190px"><option value="">Choose customer (${esc(r.who || '?')})</option>${custOpts()}</select>` },
+    { t: 'Message', f: (r) => `${esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 120))}<br><small class="mute">${r.source === 'staff' ? 'Staff group' : 'Customer group'}${r.both_groups ? ' · written in both groups' : ''}${r.sender ? ' · ' + esc(r.sender) : ''}</small>${r.warn ? `<br><span class="bad">${esc(r.warn)}</span>` : ''}` },
+    { t: 'Due now', n: 1, f: (r) => r.due == null ? '' : n0(r.due) },
+    { t: 'Paid SAR', n: 1, f: (r) => r.warn ? n2(r.sar) : `<input data-psar="${r.id}" type="number" min="0.01" step="0.01" inputmode="decimal" aria-label="Paid SAR" style="width:110px;text-align:right" value="${r.sar == null ? '' : Number(r.sar)}">` },
+    { t: '', f: (r) => r.warn ? `<span class="noprint"><button class="sm" data-payundo="${r.id}">Undo my confirm</button></span>`
+      : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-payok="${r.id}">Confirm</button> <button class="ghost sm" data-payno="${r.id}">Not a payment</button></span>` }], pays) : '<p class="mute">No payments waiting. 👍</p>'}
+  <div style="height:22px"></div>`;
+
 V.check = async () => {
-  const [rows, media, pend] = await Promise.all([api('to_check'), api('mreview_list').catch(() => []), api('pending_list').catch(() => [])]);
-  V.check.rows = rows; V.check.media = media; V.check.pend = pend;
+  const [rows, media, pend, pays] = await Promise.all([api('to_check'), api('mreview_list').catch(() => []), api('pending_list').catch(() => []), api('pay_list').catch(() => null)]);
+  if (pays?.some((p) => !p.code)) await needCustomers();
+  V.check.rows = rows; V.check.media = media; V.check.pays = pays || []; V.check.pend = pend;
   return `<div class="head"><h2>To check</h2><span class="mute">Package orders to choose, lines the AI check flagged (also receipt pictures with a different amount), transfers without rate</span></div>
   <div class="btns noprint" style="margin-bottom:14px"><button class="y" data-add>+ Add missing transaction</button></div>
+  ${payBox(pays)}
   ${table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name)}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.status === 'review' ? `${r.note && /package chosen/i.test(r.note) ? esc(r.note) : 'Package order: choose package'}${r.ai_flag ? `<br><span class="bad">${esc(r.ai_flag)}</span>` : ''}` : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
@@ -493,6 +507,14 @@ V.check = async () => {
       : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], media) : '<p class="mute">Nothing here. 👍</p>'}`;
 };
 V.check.after = (el) => {
+  $$('[data-payok]', el).forEach((bt) => bt.onclick = () => { const id = Number(bt.dataset.payok), sar = Number($(`[data-psar="${id}"]`, el).value), sel = $(`[data-pcode="${id}"]`, el);
+    if (sel && !sel.value) return toast('Choose the customer first');
+    if (!(sar > 0)) return toast('Type the amount in SAR first');
+    busy(bt, async () => { await api('pay_confirm', { id, sar, code: sel ? sel.value : undefined }); toast('Confirmed: the due is lower now'); render(); }); });
+  $$('[data-payno]', el).forEach((bt) => bt.onclick = () => {
+    if (bt.dataset.sure !== '1') { bt.dataset.sure = '1'; bt.textContent = 'Tap again: not a payment'; return; }
+    busy(bt, async () => { await api('pay_dismiss', { id: Number(bt.dataset.payno) }); toast('Taken off the list'); render(); }); });
+  $$('[data-payundo]', el).forEach((bt) => bt.onclick = () => busy(bt, async () => { await api('pay_undo', { id: Number(bt.dataset.payundo) }); toast('Undone: the confirm is in the bin'); render(); }));
   $('[data-add]', el).onclick = () => addTx();
   $$('[data-pok]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
     busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pok), reason: 'confirmed by accountant (no matching vendor receipt)' }); toast('Confirmed: added to the ledger'); render(); }); });
@@ -1132,7 +1154,7 @@ async function render() {
     main.innerHTML = await V[key](arg);
     if (V[key].after) V[key].after(main);
     nav();
-    if (key !== 'dashboard') api('dashboard').then((d) => { const c = d.to_check || {}; badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0); nav(); }).catch(() => {});
+    if (key !== 'dashboard') Promise.all([api('dashboard'), api('pay_count').catch(() => ({ n: 0 }))]).then(([d, pc]) => { const c = d.to_check || {}; badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0) + (Number(pc.n) || 0); nav(); }).catch(() => {});
   } catch (e) { main.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
 async function showApp(fresh) {
