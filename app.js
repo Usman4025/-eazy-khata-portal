@@ -67,7 +67,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'ask', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('pay_') ? PAY_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'ask', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('pay_') || action.startsWith('remove_') ? PAY_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -106,11 +106,20 @@ $('#logout').onclick = () => logout();
 
 // ---------- layout ----------
 const VIEWS = [
-  ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Statement groups'], ['vgroups', 'Vendor groups'], ['agent', 'Agents'],
+  ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['removals', 'Removals'], ['customers', 'Customers'], ['vendor', 'Statement groups'], ['vgroups', 'Vendor groups'], ['agent', 'Agents'],
   ['packages', 'Packages'], ['profit', 'Profit'], ['expenses', 'Expenses'], ['rates', 'Rates'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes'],
 ];
 const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups'], ['reader', 'Private reader']];
 let badges = {};
+// owner 2 Jan: the owner approves every removal. The accountant asks; the line stays in the ledger until the owner approves. The server and the database enforce it.
+let ASKED = {};
+async function loadAsked() {
+  const d = await api('remove_list').catch(() => ({ open: [], done: [] }));
+  ASKED = {}; d.open.forEach((x) => { ASKED[x.tx_id] = x; });
+  badges.removals = ME?.role === 'owner' ? d.open.length : 0;
+  return d;
+}
+const ASK_SENT = 'Sent to the owner. The line stays as it is until the owner approves.';
 function nav() {
   let cur = (location.hash.slice(1) || 'dashboard').split('-')[0]; if (cur === 'vgroup') cur = 'vgroups';
   const a = ([k, t]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${t}${badges[k] ? ` <span class="pill y">${badges[k]}</span>` : ''}</a>`;
@@ -207,8 +216,8 @@ async function editTx(tx) {
         <p class="mute" style="font-size:13px">Now: ${n0(tx.pkr)} PKR ÷ ${esc(tx.rate ?? 'no rate')} = ${n2(tx.sar)} SAR. A special rate changes only this line.</p>`}
       <label for="ew">Reason (the AI learns from it)</label><input id="ew" maxlength="300" required placeholder="e.g. customer wrote 864k but meant 864,000">
       <div class="btns" style="margin-top:14px"><button type="submit">Save change</button>${tx.ai_flag && tx.status !== 'review' ? '<button type="button" class="ghost" id="eok">It is correct</button>' : ''}
-        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : '<button type="button" class="ghost" id="evoid">Remove (put in bin)</button>'}</div>
-      ${tx.status !== 'void' ? '<p class="mute" style="font-size:13px">Remove puts the line in the bin: it leaves the ledger but is never deleted. Restore line brings it back.</p>' : ''}
+        ${tx.status === 'void' ? '<button type="button" class="ghost" id="erst">Restore line</button>' : ASKED[tx.id] ? '<span class="pill y">Removal is waiting for the owner</span>' : `<button type="button" class="ghost" id="evoid">${isOwner() ? 'Remove (put in bin)' : 'Ask owner to remove'}</button>`}</div>
+      ${tx.status !== 'void' ? `<p class="mute" style="font-size:13px">${isOwner() ? 'Remove puts the line in the bin: it leaves the ledger but is never deleted. Restore line brings it back.' : 'The owner approves every removal. Write the reason and send it: the line stays in the ledger until the owner approves.'}</p>` : ''}
     </form>`, (b) => {
     const send = (extra) => busy(null, async () => {
       if (!$('#ew', b).value.trim()) return toast('Write the reason first');
@@ -220,13 +229,9 @@ async function editTx(tx) {
       : { pkr: $('#ep', b).value != tx.pkr ? $('#ep', b).value : '', rate: $('#er', b).value }); };
     if ($('#evoid', b)) $('#evoid', b).onclick = () => busy(null, async () => {
       if (!$('#ew', b).value.trim()) return toast('Write the reason first');
-      await api('tx_remove', { id: tx.id, reason: $('#ew', b).value }); dlg.close(); toast('Removed: put in the bin. Restore line brings it back.'); render();
+      await api(isOwner() ? 'tx_remove' : 'remove_ask', { id: tx.id, reason: $('#ew', b).value }); dlg.close(); toast(isOwner() ? 'Removed: put in the bin. Restore line brings it back.' : ASK_SENT); render();
     });
     if ($('#erst', b)) $('#erst', b).onclick = () => send({ status: 'active' });
-    if ($('#ebin', b)) $('#ebin', b).onclick = () => busy(null, async () => {
-      if (!$('#ew', b).value.trim()) return toast('Write the reason first');
-      await api('pending_confirm', { id: tx.id, decision: 'not_valid', reason: $('#ew', b).value }); dlg.close(); toast('Put in the bin: not in the ledger. Restore line brings it back.'); render();
-    });
   });
 }
 async function shareStatement(code) {
@@ -260,12 +265,13 @@ async function shareStatement(code) {
 
 // ---------- views ----------
 V.dashboard = async () => {
-  const [d, pc] = await Promise.all([api('dashboard'), api('pay_count').catch(() => ({ n: 0 }))]); const t = d.days[0] || {}, c = d.to_check || {};
+  const [d, pc] = await Promise.all([api('dashboard'), api('pay_count').catch(() => ({ n: 0 })), loadAsked()]); const t = d.days[0] || {}, c = d.to_check || {};
   badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0) + (Number(pc.n) || 0);
   const chart = d.days.slice(0, 14).reverse(), max = Math.max(1, ...chart.map((r) => Math.abs(Number(r.net_profit_sar) || 0)));
   return `<div class="head"><h2>${t.business_date ? 'Today ' + dshow(t.business_date) : 'Dashboard'}</h2>
     <div class="btns noprint"><button class="y" data-add>+ Add missing transaction</button></div></div>
   ${badges.check ? `<div class="alert"><b>${badges.check} line(s) to check</b>: ${Number(pc.n) ? `${n0(pc.n)} payment(s) to confirm, ` : ''}${n0(c.review)} package order(s) to choose, ${n0(c.flagged)} flagged by the AI check, ${n0(c.no_rate)} without rate. <a href="#check">Open To check</a></div>` : ''}
+  ${badges.removals ? `<div class="alert"><b>${badges.removals} removal(s) waiting for your approval</b>. <a href="#removals">Open Removals</a></div>` : ''}
   <div class="kpis">
     <div class="y"><small>Market due (customers owe)</small><strong>${n0(d.market_due)} SAR</strong></div>
     <div><small>Sale today</small><strong>${n0(t.sale_sar)} SAR</strong><span class="mute" style="font-size:13px">${n0(t.sale_pkr)} PKR</span></div>
@@ -340,7 +346,7 @@ function vendorRate(date, cur) {
 }
 
 async function customerKhata(code) {
-  const [d, tr] = await Promise.all([api('ledger', { code }), api('trace_customer', { code }).catch(() => [])]);
+  const [d, tr] = await Promise.all([api('ledger', { code }), api('trace_customer', { code }).catch(() => []), loadAsked()]);
   const TR = {}; tr.forEach((x) => { TR[x.tx_id] = x; });
   const c = d.info, lines = [], txs = [];
   let bal = Number(c.opening_balance) || 0;
@@ -392,7 +398,7 @@ async function customerKhata(code) {
       if (x && x.vendor_at) s += `<span class="lm"><br>↳ Vendor: <b>${esc(x.group_name || '')}</b> (${esc(x.vendor_code || '')}) ${ts(x.vendor_at).split(', ').pop()}${x.receipt_at ? ' · <span class="good">vendor receipt ✓</span>' : ' · <span class="bad">no vendor receipt yet</span>'}${x.matched_by === 'account (amount differs)' && x.vendor_pkr ? ` · <span class="bad">vendor amount ${n0(x.vendor_pkr)}</span>` : ''}</span>`;
       else s += `<span class="lm"><br>↳ <span class="mute">not found in a vendor group yet</span></span>`;
     }
-    return pre + s + ` <button class="ghost sm noprint" data-tx="${l.i}">Edit</button>`;
+    return pre + s + ` <button class="ghost sm noprint" data-tx="${l.i}">Edit</button>${ASKED[l.tx.id] ? ' <span class="pill y">removal asked</span>' : ''}`;
   };
   const hist = d.rates.slice(0, 5).map((r) => `${Number(r.rate_per_sar)} from ${ts(r.valid_from)}`).join(' · ');
   return `<div class="box info">
@@ -477,12 +483,12 @@ const payBox = (pays) => `<div class="head"><h3 style="margin:0">Payments to con
     { t: 'Message', f: (r) => `${esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 120))}<br><small class="mute">${r.source === 'staff' ? 'Staff group' : 'Customer group'}${r.both_groups ? ' · written in both groups' : ''}${r.sender ? ' · ' + esc(r.sender) : ''}</small>${r.warn ? `<br><span class="bad">${esc(r.warn)}</span>` : ''}` },
     { t: 'Due now', n: 1, f: (r) => r.due == null ? '' : n0(r.due) },
     { t: 'Paid SAR', n: 1, f: (r) => r.warn ? n2(r.sar) : `<input data-psar="${r.id}" type="number" min="0.01" step="0.01" inputmode="decimal" aria-label="Paid SAR" style="width:110px;text-align:right" value="${r.sar == null ? '' : Number(r.sar)}">` },
-    { t: '', f: (r) => r.warn ? `<span class="noprint"><button class="sm" data-payundo="${r.id}">Undo my confirm</button></span>`
+    { t: '', f: (r) => r.warn ? ASKED[r.tx_id] ? '<span class="pill y">Waiting for the owner</span>' : `<span class="noprint"><button class="sm" data-payundo="${r.id}">${isOwner() ? 'Undo my confirm' : 'Ask owner to undo'}</button></span>`
       : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-payok="${r.id}">Confirm</button> <button class="ghost sm" data-payno="${r.id}">Not a payment</button></span>` }], pays) : '<p class="mute">No payments waiting. 👍</p>'}
   <div style="height:22px"></div>`;
 
 V.check = async () => {
-  const [rows, media, pend, pays] = await Promise.all([api('to_check'), api('mreview_list').catch(() => []), api('pending_list').catch(() => []), api('pay_list').catch(() => null)]);
+  const [rows, media, pend, pays] = await Promise.all([api('to_check'), api('mreview_list').catch(() => []), api('pending_list').catch(() => []), api('pay_list').catch(() => null), loadAsked()]);
   if (pays?.some((p) => !p.code)) await needCustomers();
   V.check.rows = rows; V.check.media = media; V.check.pays = pays || []; V.check.pend = pend;
   return `<div class="head"><h2>To check</h2><span class="mute">Package orders to choose, lines the AI check flagged (also receipt pictures with a different amount), transfers without rate</span></div>
@@ -492,12 +498,12 @@ V.check = async () => {
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.status === 'review' ? `${r.note && /package chosen/i.test(r.note) ? esc(r.note) : 'Package order: choose package'}${r.ai_flag ? `<br><span class="bad">${esc(r.ai_flag)}</span>` : ''}` : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}
-  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful; 2-3 receipts that add up also count) after 2 hours, or the receipt is different. Confirm it, Set aside if the check is wrong, Open to fix the amount, or Not valid to put a wrong one in the bin (Restore line brings it back).</span></div>
+  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful; 2-3 receipts that add up also count) after 2 hours, or the receipt is different. Confirm it, Set aside if the check is wrong, Open to fix the amount, or Not valid to put a wrong one in the bin (the owner approves it, Restore line brings it back).</span></div>
   ${pend.length ? table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><small class="mute">${esc(r.hours)} h ago</small>` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>` : r.cr_status === 'unclear' ? `Receipt unclear (${n0(r.cr_pkr)} PKR)` : r.cr_status === 'differs' ? `<span class="bad">Receipt shows ${n0(r.cr_pkr)} PKR</span>` : 'No matching receipt yet' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) },
-    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button> <button class="ghost sm" data-pbin="${r.id}" title="Wrong transaction: put it in the bin (can be restored)">Not valid</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
+    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button> ${ASKED[r.id] ? '<span class="pill y">Waiting for the owner</span>' : `<button class="ghost sm" data-pbin="${r.id}" title="${isOwner() ? 'Wrong transaction: put it in the bin (can be restored)' : 'Wrong transaction: ask the owner to put it in the bin'}">Not valid</button>`}</span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
   <div class="head" style="margin-top:26px"><h3 style="margin:0">Pictures &amp; voice notes from customers (${media.length})</h3><span class="mute">Read by your own server. They may be a request that was never typed: add it, or mark it as not a request.</span></div>
   ${media.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : r.kind === 'agent' ? '💵 Agent cash' : '🖼 Picture' },
@@ -505,6 +511,26 @@ V.check = async () => {
     { t: 'Amount heard', n: 1, f: (r) => r.suggested_pkr ? n0(r.suggested_pkr) : '' },
     { t: '', f: (r, i) => r.kind === 'agent' ? `<span class="noprint"><button class="ghost sm" data-mno="${r.message_id}">Done (fixed by hand)</button></span>`
       : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], media) : '<p class="mute">Nothing here. 👍</p>'}`;
+};
+V.removals = async () => {
+  const d = await loadAsked(), own = isOwner();
+  const line = [{ t: 'Line', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><b>${esc(r.code)} ${esc(r.name || '')}</b>` },
+    { t: 'Details', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 120)) },
+    { t: 'PKR', n: 1, f: (r) => r.pkr ? n0(r.pkr) : '' }, { t: 'SAR', n: 1, f: (r) => n2(r.sar) }, { t: 'Why', f: (r) => esc(r.reason) }];
+  const who = (x) => esc(String(x || '').replace('portal:', ''));
+  return `<div class="head"><h2>Removals</h2><span class="mute">${own ? 'Nothing leaves the ledger until you approve it here. An approved line goes to the bin and can be restored.' : 'The owner approves every removal. Until then the line stays in the ledger.'}</span></div>
+  <h3 style="margin-bottom:10px">${own ? 'Waiting for you' : 'Waiting for the owner'} (${d.open.length})</h3>
+  ${table([...line, { t: 'Asked by', f: (r) => `${who(r.requested_by)}<br><small class="mute">${esc(ts(r.requested_at))}</small>` },
+    { t: '', f: (r) => own ? `<span class="noprint" style="white-space:nowrap"><button class="sm" data-rok="${r.id}">Approve</button> <button class="ghost sm" data-rno="${r.id}">Keep the line</button></span>` : '<span class="pill y">waiting</span>' }], d.open, { empty: 'Nothing waiting. 👍' })}
+  <h3 style="margin:26px 0 10px">Last answers</h3>
+  ${table([...line, { t: 'Answer', f: (r) => `${r.status === 'approved' ? 'Removed' : 'Kept'}<br><small class="mute">${esc(ts(r.decided_at))}</small>` }], d.done, { empty: 'No answers yet.' })}`;
+};
+V.removals.after = (el) => {
+  const go = (id, approve, msg) => async () => { await api('remove_decide', { id: Number(id), approve }); toast(msg); render(); };
+  $$('[data-rok]', el).forEach((bt) => bt.onclick = () => {
+    if (bt.dataset.sure !== '1') { bt.dataset.sure = '1'; bt.textContent = 'Tap again: remove'; return; }
+    busy(bt, go(bt.dataset.rok, true, 'Removed: put in the bin. Restore line brings it back.')); });
+  $$('[data-rno]', el).forEach((bt) => bt.onclick = () => busy(bt, go(bt.dataset.rno, false, 'Kept: the line stays in the ledger')));
 };
 V.check.after = (el) => {
   $$('[data-payok]', el).forEach((bt) => bt.onclick = () => { const id = Number(bt.dataset.payok), sar = Number($(`[data-psar="${id}"]`, el).value), sel = $(`[data-pcode="${id}"]`, el);
@@ -514,15 +540,15 @@ V.check.after = (el) => {
   $$('[data-payno]', el).forEach((bt) => bt.onclick = () => {
     if (bt.dataset.sure !== '1') { bt.dataset.sure = '1'; bt.textContent = 'Tap again: not a payment'; return; }
     busy(bt, async () => { await api('pay_dismiss', { id: Number(bt.dataset.payno) }); toast('Taken off the list'); render(); }); });
-  $$('[data-payundo]', el).forEach((bt) => bt.onclick = () => busy(bt, async () => { await api('pay_undo', { id: Number(bt.dataset.payundo) }); toast('Undone: the confirm is in the bin'); render(); }));
+  $$('[data-payundo]', el).forEach((bt) => bt.onclick = () => busy(bt, async () => { await api(isOwner() ? 'pay_undo' : 'remove_ask', isOwner() ? { id: Number(bt.dataset.payundo) } : { payment_id: Number(bt.dataset.payundo), reason: 'this payment was confirmed by mistake' }); toast(isOwner() ? 'Undone: the confirm is in the bin' : ASK_SENT); render(); }));
   $('[data-add]', el).onclick = () => addTx();
   $$('[data-pok]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
     busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pok), reason: 'confirmed by accountant (no matching vendor receipt)' }); toast('Confirmed: added to the ledger'); render(); }); });
   $$('[data-pside]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
     busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pside), decision: 'set_aside', reason: 'set aside by accountant: the receipt check was wrong, transaction is correct' }); toast('Set aside: counted in the ledger'); render(); }); });
   $$('[data-pbin]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation();
-    if (bt.dataset.sure !== '1') { bt.dataset.sure = '1'; bt.textContent = 'Tap again: to bin'; return; }
-    busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pbin), decision: 'not_valid', reason: 'not valid: wrong transaction (accountant)' }); toast('Put in the bin: not in the ledger. Restore line brings it back.'); render(); }); });
+    if (bt.dataset.sure !== '1') { bt.dataset.sure = '1'; bt.textContent = isOwner() ? 'Tap again: to bin' : 'Tap again: ask owner'; return; }
+    busy(bt, async () => { const o = { id: Number(bt.dataset.pbin), reason: 'not valid: wrong transaction' }; await api(isOwner() ? 'pending_confirm' : 'remove_ask', isOwner() ? { ...o, decision: 'not_valid' } : o); toast(isOwner() ? 'Put in the bin: not in the ledger. Restore line brings it back.' : ASK_SENT); render(); }); });
   $$('[data-pedit]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.pend.find((x) => String(x.id) === bt.dataset.pedit);
     editTx({ ...r, kind: 'transfer', status: 'pending', qty: 1 }); });
   $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
@@ -1155,6 +1181,7 @@ async function render() {
     if (V[key].after) V[key].after(main);
     nav();
     if (key !== 'dashboard') Promise.all([api('dashboard'), api('pay_count').catch(() => ({ n: 0 }))]).then(([d, pc]) => { const c = d.to_check || {}; badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0) + (Number(pc.n) || 0); nav(); }).catch(() => {});
+    if (!['dashboard', 'ledger', 'check', 'removals'].includes(key)) loadAsked().then(nav);
   } catch (e) { main.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
 async function showApp(fresh) {
