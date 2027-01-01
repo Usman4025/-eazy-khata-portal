@@ -113,8 +113,8 @@ const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'
 let badges = {};
 // owner 2 Jan: the owner approves every removal. The accountant asks; the line stays in the ledger until the owner approves. The server and the database enforce it.
 let ASKED = {};
-async function loadAsked() {
-  const d = await api('remove_list').catch(() => ({ open: [], done: [] }));
+async function loadAsked(must) {
+  const d = await api('remove_list').catch((e) => { if (must) throw e; return { open: [], done: [] }; });
   ASKED = {}; d.open.forEach((x) => { ASKED[x.tx_id] = x; });
   badges.removals = ME?.role === 'owner' ? d.open.length : 0;
   return d;
@@ -513,7 +513,7 @@ V.check = async () => {
       : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], media) : '<p class="mute">Nothing here. 👍</p>'}`;
 };
 V.removals = async () => {
-  const d = await loadAsked(), own = isOwner();
+  const d = await loadAsked(true), own = isOwner();
   const line = [{ t: 'Line', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><b>${esc(r.code)} ${esc(r.name || '')}</b>` },
     { t: 'Details', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 120)) },
     { t: 'PKR', n: 1, f: (r) => r.pkr ? n0(r.pkr) : '' }, { t: 'SAR', n: 1, f: (r) => n2(r.sar) }, { t: 'Why', f: (r) => esc(r.reason) }];
@@ -1181,7 +1181,7 @@ async function render() {
     if (V[key].after) V[key].after(main);
     nav();
     if (key !== 'dashboard') Promise.all([api('dashboard'), api('pay_count').catch(() => ({ n: 0 }))]).then(([d, pc]) => { const c = d.to_check || {}; badges.questions = Number(d.open_questions) || 0; badges.check = (Number(c.review) || 0) + (Number(c.flagged) || 0) + (Number(c.no_rate) || 0) + (Number(pc.n) || 0); nav(); }).catch(() => {});
-    if (!['dashboard', 'ledger', 'check', 'removals'].includes(key)) loadAsked().then(nav);
+    if (!['dashboard', 'ledger', 'check', 'removals'].includes(key)) loadAsked().then(() => nav());
   } catch (e) { main.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
 async function showApp(fresh) {
