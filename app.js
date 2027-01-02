@@ -105,21 +105,34 @@ async function logout(msg) {
 $('#logout').onclick = () => logout();
 
 // ---------- layout ----------
-const VIEWS = [
-  ['dashboard', 'Dashboard'], ['ledger', 'Ledger'], ['check', 'To check'], ['customers', 'Customers'], ['vendor', 'Statement groups'], ['vgroups', 'Vendor groups'], ['agent', 'Agents'],
-  ['packages', 'Packages'], ['profit', 'Profit'], ['expenses', 'Expenses'], ['rates', 'Rates'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes'],
+// menu: one heading per department, one department open at a time. 'own' = owner only (the server checks it too).
+const DEPTS = [
+  ['checks', 'Daily checks', [['check', 'To check'], ['questions', 'Questions'], ['team', 'Team check'], ['changes', 'Changes']]],
+  ['customers', 'Customers', [['customers', 'Customers'], ['ledger', 'Ledger']]],
+  ['vendors', 'Vendors', [['vendor', 'Statement groups'], ['vgroups', 'Vendor groups']]],
+  ['pricing', 'Packages & rates', [['packages', 'Packages'], ['rates', 'Rates']]],
+  ['finance', 'Cash & profit', [['agent', 'Agents'], ['expenses', 'Expenses'], ['profit', 'Profit'], ['reports', 'Reports', 'own']]],
+  ['admin', 'Admin', [['admin', 'Assistant', 'own'], ['users', 'Users', 'own'], ['logs', 'System log', 'own'], ['trash', 'Deleted items', 'own'], ['backups', 'Backups', 'own'], ['reader', 'Private reader', 'own']]],
 ];
-const ADMIN = [['reports', 'Reports'], ['admin', 'Assistant'], ['users', 'Users'], ['logs', 'System log'], ['trash', 'Deleted items'], ['backups', 'Backups'], ['reader', 'Private reader']];
-let badges = {};
+let badges = {}, openDept = '', navAt = '';
 function nav() {
   let cur = (location.hash.slice(1) || 'dashboard').split('-')[0]; if (cur === 'vgroup') cur = 'vgroups';
-  const a = ([k, t]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${t}${badges[k] ? ` <span class="pill y">${badges[k]}</span>` : ''}</a>`;
-  $('#nav').innerHTML = '<span class="lbl">Accounts</span>' + VIEWS.map(a).join('')
-    + (ME?.role === 'owner' ? '<span class="sep"></span><span class="lbl">Admin</span>' + ADMIN.map(a).join('') : '')
+  const pill = (n) => n ? ` <span class="pill y">${n}</span>` : '';
+  const a = ([k, t]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${t}${pill(badges[k])}</a>`;
+  const depts = DEPTS.map(([id, t, pages]) => [id, t, pages.filter((p) => p[2] !== 'own' || ME?.role === 'owner')]).filter((d) => d[2].length);
+  const mine = depts.find((d) => d[2].some((p) => p[0] === cur))?.[0];
+  if (navAt !== cur) { navAt = cur; if (mine) openDept = mine; } // a new page opens its department; after that the user's own choice stays
+  $('#nav').innerHTML = a(['dashboard', 'Dashboard']) + depts.map(([id, t, pages]) => `<button type="button" class="dept${mine === id ? ' cur' : ''}" data-dept="${id}" aria-expanded="${openDept === id}" aria-controls="dept-${id}"><span>${esc(t)}</span>${pill(pages.reduce((n, p) => n + (badges[p[0]] || 0), 0))}</button>
+    <div class="pages" id="dept-${id}"${openDept === id ? '' : ' hidden'}>${pages.map(a).join('')}</div>`).join('')
     + '<span class="sep"></span>' + a(['account', 'Account']);
   const h = document.querySelector('#app header'); if (h) document.documentElement.style.setProperty('--hh', h.offsetHeight + 'px');
   const on = $('#nav a.on'); if (on && window.innerWidth <= 760) on.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
+$('#nav').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-dept]'); if (!b) return;
+  openDept = openDept === b.dataset.dept ? '' : b.dataset.dept;
+  $$('[data-dept]', $('#nav')).forEach((x) => { const on = x.dataset.dept === openDept; x.setAttribute('aria-expanded', on); x.nextElementSibling.hidden = !on; });
+});
 function table(cols, rows, opts = {}) {
   if (!rows.length) return `<p class="mute">${opts.empty || 'Nothing yet.'}</p>`;
   const th = cols.map((c) => `<th class="${c.n ? 'n' : ''}">${c.t}</th>`).join('');
