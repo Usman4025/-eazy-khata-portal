@@ -339,6 +339,26 @@ function vendorRate(date, cur) {
   });
 }
 
+// Package prices of one customer, closed until the button is pressed. Labels come as "Jazz Monthly Monthly Social":
+// split into network, period and name, without saying the period twice. Lists, not tables: the khata hides table columns on phones.
+function planPrices(plan) {
+  if (!plan.length) return '';
+  const nets = new Map();
+  for (const p of plan) {
+    const label = String(p.label || '').trim();
+    const m = label.match(/^(\S+) (Daily|Weekly|Monthly|Yearly) (.+)$/i) || [null, label.split(' ')[0], '', label.split(' ').slice(1).join(' ') || label];
+    const [, net, per, full] = m;
+    const name = per && full.toLowerCase().startsWith(per.toLowerCase() + ' ') ? full.slice(per.length + 1) : full;
+    if (!nets.has(net)) nets.set(net, new Map());
+    const g = nets.get(net); if (!g.has(per)) g.set(per, []);
+    g.get(per).push({ name, price: p.price_sar });
+  }
+  const list = ([per, rows]) => `<h4>${esc(per || 'Other')}</h4><ul>${rows.map((r) => `<li><span>${esc(r.name)}</span><b>${n2(r.price)}</b></li>`).join('')}</ul>`;
+  return `<details class="plan"><summary><span class="shut">Show package prices (${plan.length})</span><span class="open">Hide package prices</span></summary>
+      <p class="mute">${plan[0].plan_name ? esc(plan[0].plan_name) + ' · ' : ''}prices in SAR</p>
+      <div class="nets">${[...nets].map(([net, g]) => `<section><h3>${esc(net)}</h3>${[...g].map(list).join('')}</section>`).join('')}</div></details>`;
+}
+
 async function customerKhata(code) {
   const [d, tr] = await Promise.all([api('ledger', { code }), api('trace_customer', { code }).catch(() => [])]);
   const TR = {}; tr.forEach((x) => { TR[x.tx_id] = x; });
@@ -401,7 +421,7 @@ async function customerKhata(code) {
       <div><small class="mute">WhatsApp group</small><div>${esc(c.group_name || '-')}${c.participants ? ` · ${esc(c.participants)} members` : ''}</div></div>
       <div><small class="mute">Rate now</small><div>${c.rate ? Number(c.rate) + ' PKR per SAR' : '<span class="bad">not set</span>'}</div></div>
       <div style="grid-column:1/-1"><small class="mute">Rate history</small><div style="font-size:14px">${esc(hist || '-')}</div></div>
-      ${d.plan.length ? `<div style="grid-column:1/-1"><small class="mute">Package rate plan${d.plan[0]?.plan_name ? ': ' + esc(d.plan[0].plan_name) : ''}</small><div style="font-size:14px">${d.plan.map((p) => `${esc(p.label)} ${n2(p.price_sar)} SAR`).join(' · ')}</div></div>` : ''}
+      ${planPrices(d.plan)}
     </div>
     <div class="kpis"><div><small>Opening due 22 Dec</small><strong>${n0(c.opening_balance)} SAR</strong></div><div><small>Credit (customer entries)</small><strong>${n0(sale)} SAR</strong></div>
       <div><small>Debit (paid)</small><strong>${n0(paid)} SAR</strong></div><div class="y"><small>Remaining due</small><strong>${n0(bal)} SAR</strong></div></div>
