@@ -62,7 +62,14 @@ nav a{flex:none;padding:9px 12px;border-radius:6px;text-decoration:none;font-siz
 nav a:hover{background:var(--plane)}
 nav a.on{background:var(--ink);color:var(--bg)}
 nav .sep{flex:none;height:1px;background:var(--plane);margin:10px 4px}
-nav .lbl{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);padding:4px 12px 4px}
+nav .dept{flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:9px 12px;border:0;background:transparent;color:var(--ink);font-size:15px;text-align:start}
+nav .dept:hover{background:var(--plane)}
+nav .dept.cur{font-weight:700}
+nav .dept::after{content:"";flex:none;width:7px;height:7px;margin:-4px 3px 0 0;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(45deg)}
+nav .dept[aria-expanded=true]::after{margin-top:4px;transform:rotate(225deg)}
+nav .dept[aria-expanded=true] .pill{display:none}
+nav .dept span:first-child{flex:1}
+nav .pages{flex:none;display:flex;flex-direction:column;gap:2px;margin:0 0 8px 12px;padding-left:8px;border-left:1px solid var(--plane)}
 main{max-width:1240px;width:100%;padding:24px clamp(16px,3vw,36px) 80px}
 .menuBtn{font-size:15px}
 .shell.hide{grid-template-columns:minmax(0,1fr)}
@@ -70,10 +77,10 @@ main{max-width:1240px;width:100%;padding:24px clamp(16px,3vw,36px) 80px}
 @media(max-width:760px){.shell{display:block}
  .shell nav{display:none}
  .shell.open nav{display:flex;flex-direction:column;position:fixed;top:var(--mt,61px);left:0;bottom:0;width:min(280px,82vw);height:auto;overflow-y:auto;padding:14px 12px 40px;border-right:1px solid var(--plane);border-bottom:0;z-index:20;box-shadow:4px 0 18px rgba(0,0,0,.18)}
- .shell.open nav .sep{width:auto;height:1px;margin:10px 4px} .shell.open nav .lbl{display:block}
+ .shell.open nav .sep{width:auto;height:1px;margin:10px 4px}
  .shell.open::after{content:"";position:fixed;inset:var(--mt,61px) 0 0 0;background:rgba(0,0,0,.35);z-index:19}
  nav{flex-direction:row;position:sticky;height:auto;overflow-x:auto;padding:8px 12px;border-right:0;border-bottom:1px solid var(--plane);z-index:4}
- nav .sep{width:1px;height:auto;margin:6px 4px} nav .lbl{display:none}}
+ nav .sep{width:1px;height:auto;margin:6px 4px}}
 .head{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between;margin-bottom:18px}
 .head h2{font-size:clamp(28px,4vw,40px)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1px;background:var(--plane);border:1px solid var(--plane);margin-bottom:24px}
