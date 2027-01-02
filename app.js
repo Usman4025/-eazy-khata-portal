@@ -339,25 +339,32 @@ function vendorRate(date, cur) {
   });
 }
 
-// Package prices of one customer, closed until the button is pressed. Labels come as "Jazz Monthly Monthly Social":
-// split into network, period and name, without saying the period twice. Lists, not tables: the khata hides table columns on phones.
+// Package prices of one customer, closed until the button is pressed, then one category at a time. Labels come as
+// "Jazz Monthly Monthly Social": split into category and name, without saying the period twice.
+// Lists, not tables: the khata hides table columns on phones.
 function planPrices(plan) {
   if (!plan.length) return '';
-  const nets = new Map();
+  const cats = new Map();
   for (const p of plan) {
     const label = String(p.label || '').trim();
     const m = label.match(/^(\S+) (Daily|Weekly|Monthly|Yearly) (.+)$/i) || [null, label.split(' ')[0], '', label.split(' ').slice(1).join(' ') || label];
-    const [, net, per, full] = m;
+    const [, net, per, full] = m, cat = `${net} ${per || 'other'}`;
     const name = per && full.toLowerCase().startsWith(per.toLowerCase() + ' ') ? full.slice(per.length + 1) : full;
-    if (!nets.has(net)) nets.set(net, new Map());
-    const g = nets.get(net); if (!g.has(per)) g.set(per, []);
-    g.get(per).push({ name, price: p.price_sar });
+    if (!cats.has(cat)) cats.set(cat, []);
+    cats.get(cat).push({ name, price: p.price_sar });
   }
-  const list = ([per, rows]) => `<h4>${esc(per || 'Other')}</h4><ul>${rows.map((r) => `<li><span>${esc(r.name)}</span><b>${n2(r.price)}</b></li>`).join('')}</ul>`;
+  const all = [...cats];
   return `<details class="plan"><summary><span class="shut">Show package prices (${plan.length})</span><span class="open">Hide package prices</span></summary>
       <p class="mute">${plan[0].plan_name ? esc(plan[0].plan_name) + ' · ' : ''}prices in SAR</p>
-      <div class="nets">${[...nets].map(([net, g]) => `<section><h3>${esc(net)}</h3>${[...g].map(list).join('')}</section>`).join('')}</div></details>`;
+      <div class="cats">${all.map(([cat, rows], i) => `<button type="button" class="ghost" data-plancat="${i}" aria-pressed="${i === 0}">${esc(cat)} <small>${rows.length}</small></button>`).join('')}</div>
+      ${all.map(([cat, rows], i) => `<section data-planlist="${i}"${i ? ' hidden' : ''}><h3>${esc(cat)}</h3><ul>${rows.map((r) => `<li><span>${esc(r.name)}</span><b>${n2(r.price)}</b></li>`).join('')}</ul></section>`).join('')}</details>`;
 }
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-plancat]'); if (!b) return;
+  const box = b.closest('.plan');
+  $$('[data-plancat]', box).forEach((x) => x.setAttribute('aria-pressed', x === b));
+  $$('[data-planlist]', box).forEach((x) => { x.hidden = x.dataset.planlist !== b.dataset.plancat; });
+});
 
 async function customerKhata(code) {
   const [d, tr] = await Promise.all([api('ledger', { code }), api('trace_customer', { code }).catch(() => [])]);
