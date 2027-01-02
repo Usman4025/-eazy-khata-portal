@@ -67,7 +67,7 @@ async function api(action, body = {}) {
   if (DEMO) return window.DEMO_API(action, body);
   const t = await token();
   if (!t) { showLogin('Please log in.'); throw new Error('not logged in'); }
-  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'ask', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : action.startsWith('pay_') ? PAY_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
+  const r = await fetch(['report', 'group_move', 'agent_save', 'trace_customer', 'mreview_list', 'mreview_done', 'pending_list', 'pending_confirm', 'tx_remove', 'ask', 'vendor_groups', 'vendor_group_tx', 'vendor_days', 'stmt_list', 'stmt_detail', 'vgroup_list', 'vgroup_ledger', 'link_group', 'set_statement_group'].includes(action) ? REPORTS_API : /^v?pay_/.test(action) ? PAY_API : action.startsWith('media_') ? MEDIA_API : API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, apikey: KEY }, body: JSON.stringify({ action, ...body }) });
   const j = await r.json().catch(() => ({ ok: false, error: 'network error' }));
   if (r.status === 401 && j.mfa_required) { if ($('#f-code').hidden || $('#login').hidden) await startCode(); throw new Error('enter the login code'); }
   if (r.status === 401) { SES.clear(); showLogin('Please log in again.'); throw new Error(j.error); }
@@ -558,7 +558,9 @@ V.customers.after = () => {
 // ---------- Statement groups: one per vendor. Each statement group adds up the daily dues of the vendor groups linked to it, minus what we paid. ----------
 V.vendor = async (arg) => {
   if (!arg) {
-    const d = await api('stmt_list'); V.vendor.list = d.list;
+    const [d, vp] = await Promise.all([api('stmt_list'), api('vpay_list')]); V.vendor.list = d.list;
+    // paid = what the accountant typed (before 2 Jan 2027: the vendor's own statement)
+    d.list.forEach((v) => { v.paid = vp.paid.filter((p) => p.code === v.code).reduce((x, p) => x + Number(p.sar), 0); v.remaining = Number(v.opening || 0) + Number(v.due || 0) - v.paid; });
     const tot = (k) => d.list.reduce((x, v) => x + (Number(v[k]) || 0), 0);
     return `<div class="head"><h2>Statement groups</h2><span class="mute">One per vendor · it adds up all his vendor groups · tap to open</span></div>
     <div class="kpis"><div><small>Total due since ${dshow(d.start)}</small><strong>${n0(tot('opening') + tot('due'))} SAR</strong><small>old due ${n0(tot('opening'))} + groups ${n0(tot('due'))}</small></div>
@@ -567,16 +569,18 @@ V.vendor = async (arg) => {
     table([{ t: 'Statement group', f: (v) => `<b>${esc(v.code)} ${esc(v.name)}</b><br><span class="mute" style="font-size:13px">${v.statement_group ? 'WhatsApp: ' + esc(v.statement_group) : 'no WhatsApp statement group linked'} · ${v.groups} vendor group(s)</span>` },
       { t: 'Rate', n: 1, f: (v) => v.rate ?? '' }, { t: 'Old due', n: 1, f: (v) => n0(v.opening) }, { t: 'Groups due', n: 1, f: (v) => n0(v.due) },
       { t: 'Paid', n: 1, f: (v) => n0(v.paid) },
-      { t: 'Remaining due', n: 1, f: (v) => v.his_remaining != null ? `<b>${n0(v.his_remaining)}</b><br><span class="mute" style="font-size:12px">his statement ${dshow(v.his_date)}</span>` : `<b>${n0(v.remaining)}</b><br><span class="mute" style="font-size:12px">from groups</span>` }], d.list,
-      { click: 1, foot: ['Total', '', n0(tot('opening')), n0(tot('due')), n0(tot('paid')), n0(d.list.reduce((x, v) => x + Number(v.his_remaining ?? v.remaining ?? 0), 0))] }) +
-    `<p class="mute" style="font-size:13px">"Groups due" = the receipt pictures he sent in his vendor groups, at the vendor rate, plus his packages. Remaining due comes from his own statement when he sends one.</p>`;
+      { t: 'Remaining due', n: 1, f: (v) => `<b>${n0(v.remaining)}</b>${v.his_remaining != null ? `<br><span class="mute" style="font-size:12px">his statement ${dshow(v.his_date)}: ${n0(v.his_remaining)}</span>` : ''}` }], d.list,
+      { click: 1, foot: ['Total', '', n0(tot('opening')), n0(tot('due')), n0(tot('paid')), n0(tot('remaining'))] }) +
+    `<p class="mute" style="font-size:13px">"Groups due" = the receipt pictures he sent in his vendor groups, at the vendor rate, plus his packages. Remaining due = old due + groups due − paid. Payments are typed by the accountant: open a vendor and press "Add payment".</p>`;
   }
-  const d = await api('stmt_detail', { code: arg }); V.vendor.d = d;
+  const [d, vp] = await Promise.all([api('stmt_detail', { code: arg }), api('vpay_list')]); V.vendor.d = d;
+  const paidOn = (k) => vp.paid.filter((p) => p.code === d.vendor.code && p.d === k).reduce((x, p) => x + Number(p.sar), 0);
+  const pays = vp.entries.filter((p) => p.code === d.vendor.code);
   const work = d.groups.filter((g) => !g.statement_only), stg = d.groups.filter((g) => g.statement_only);
   if (d.days.some((x) => x.dues.some((y) => y.gid === '__packages'))) work.push({ group_id: '__packages', group_name: 'Packages (at his package rates)' });
   let bal = d.opening; const rows = [];
   for (const day of d.days) {
-    const due = day.dues.reduce((x, y) => x + Number(y.due || 0), 0), paid = Number(day.statement?.paid_sar || 0);
+    const due = day.dues.reduce((x, y) => x + Number(y.due || 0), 0), paid = paidOn(day.d);
     const open = bal; bal = Math.round((bal + due - paid) * 100) / 100;
     const hisTotal = day.statement ? Number(day.statement.purchase_sar || 0) + Number(day.statement.package_sar || 0) : null;
     rows.push({ ...day, open, due, paid, bal, his: day.statement?.closing_sar ?? null, hisOpen: day.statement?.opening_sar ?? null, hisTotal, gap: hisTotal != null ? hisTotal - due : null, pkr: day.dues.reduce((x, y) => x + Number(y.pkr || 0), 0) });
@@ -588,19 +592,22 @@ V.vendor = async (arg) => {
   <div class="kpis"><div><small>Old due ${dshow(d.days[0]?.d)}</small><strong>${n0(d.opening)} SAR</strong></div>
     <div><small>His total (all groups)</small><strong>${T('hisTotal') ? n0(T('hisTotal')) + ' SAR' : '-'}</strong><small>${found != null ? `our vendor ledger: ${n0(T('due'))} SAR (${found}%)` : `groups due ${n0(T('due'))} SAR`}</small></div>
     <div><small>Paid</small><strong>${n0(T('paid'))} SAR</strong></div>
-    <div class="y"><small>Remaining due${lastHis ? ' · his statement ' + dshow(lastHis.d) : ''}</small><strong>${n0(lastHis ? lastHis.his : bal)} SAR</strong></div></div>
-  <div class="btns noprint" style="margin-bottom:12px"><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
+    <div class="y"><small>Remaining due</small><strong>${n0(bal)} SAR</strong>${lastHis ? `<small>his statement ${dshow(lastHis.d)}: ${n0(lastHis.his)}</small>` : ''}</div></div>
+  <div class="btns noprint" style="margin-bottom:12px"><button class="sm" data-vpay="${esc(d.vendor.code)}">+ Add payment</button><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
   <h3 style="margin:0 0 10px">Daily statement</h3>` +
-  table([{ t: 'Day', f: (r) => dshow(r.d) }, { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'Old due', n: 1, f: (r) => n0(r.hisOpen ?? r.open) },
+  table([{ t: 'Day', f: (r) => dshow(r.d) }, { t: 'Rate', n: 1, f: (r) => r.rate ?? '' }, { t: 'Old due', n: 1, f: (r) => n0(r.open) },
     ...work.map((g) => ({ t: esc(g.group_name), n: 1, f: (r) => { const x = r.dues.find((y) => y.gid === g.group_id); return x ? (g.group_id === '__packages' ? n0(x.due) : `<a href="#vgroup-${encodeURIComponent(g.group_id)}">${n0(x.due)}</a>`) : ''; } })),
     { t: 'Groups total', n: 1, f: (r) => `<b>${n0(r.due)}</b>` },
     { t: 'His total today', n: 1, f: (r) => r.hisTotal != null ? n0(r.hisTotal) : '' },
     { t: 'Difference', n: 1, f: (r) => r.gap == null ? '' : `<span class="${Math.abs(r.gap) > 5 ? 'bad' : 'good'}">${n0(r.gap)}</span>` },
     { t: 'Paid', n: 1, f: (r) => n0(r.paid) },
-    { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.his != null ? r.his : r.bal)}</b>` }],
-    [...rows].reverse(), { foot: ['Total', '', '', ...work.map((g) => n0(rows.reduce((x, r) => x + Number((r.dues.find((y) => y.gid === g.group_id) || {}).due || 0), 0))), n0(T('due')), n0(T('hisTotal')), n0(T('gap')), n0(T('paid')), n0(lastHis ? lastHis.his : bal)] }) +
+    { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.bal)}</b>${r.his != null ? `<br><span class="mute" style="font-size:12px">his: ${n0(r.his)}</span>` : ''}` }],
+    [...rows].reverse(), { foot: ['Total', '', '', ...work.map((g) => n0(rows.reduce((x, r) => x + Number((r.dues.find((y) => y.gid === g.group_id) || {}).due || 0), 0))), n0(T('due')), n0(T('hisTotal')), n0(T('gap')), n0(T('paid')), n0(bal)] }) +
   `<p class="mute" style="font-size:13px">Each group's daily due = the receipt pictures the vendor sent there that day ÷ the vendor rate (tap a number to open that group's ledger). "His total today" is what his statement charges for all groups.
-    "Difference" = his total − our vendor ledger. Remaining due is from his statement; on days without his statement it is our own count.</p>
+    "Difference" = his total − our vendor ledger. Remaining due = old due + groups total − paid. Paid amounts before 2 Jan come from his statement; from 2 Jan only what the accountant typed counts.</p>
+  <h3 style="margin:24px 0 10px">Payments to this vendor</h3>` +
+  table([{ t: 'Day', f: (p) => dshow(p.d) }, { t: 'SAR', n: 1, f: (p) => p.status === 'confirmed' ? n2(p.sar) : `<s>${n2(p.sar)}</s>` }, { t: 'How', f: (p) => esc(p.method) }, { t: 'Note', f: (p) => esc(p.notes || '') },
+    { t: 'By', f: (p) => esc(String(p.created_by || '').replace('portal:', '')) }, { t: '', f: (p) => p.status === 'confirmed' ? `<button class="ghost sm noprint" data-vcancel="${esc(p.id)}">Cancel</button>` : '<span class="bad">cancelled</span>' }], pays, { empty: 'No payment typed yet.' }) + `
   <div id="fullledger"></div>`;
 };
 V.vendor.after = (el) => {
@@ -616,6 +623,16 @@ V.vendor.after = (el) => {
     return;
   }
   V.vendor.d = null;
+  $('[data-vpay]', el).onclick = () => { const key = crypto.randomUUID(); modal('Payment to vendor', `<form id="fvp"><div class="row"><div><label for="vpd">Date</label><input id="vpd" type="date" value="${today()}" max="${today()}" required></div>
+      <div><label for="vps">Paid (SAR)</label><input id="vps" type="number" min="0.01" step="0.01" inputmode="decimal" required></div></div>
+      <label for="vpm">How</label><select id="vpm"><option value="cash">Cash</option><option value="bank">Bank</option><option value="wallet">Wallet</option><option value="other">Other</option></select>
+      <label for="vpn">Note</label><input id="vpn" maxlength="300"><div style="margin-top:14px"><button type="submit">Save payment</button></div></form>`, (b) => {
+    $('#fvp', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('vpay_add', { code, date: $('#vpd', b).value, sar: $('#vps', b).value, method: $('#vpm', b).value, note: $('#vpn', b).value, key }); dlg.close(); toast('Payment saved'); render(); }); };
+  }); };
+  $$('[data-vcancel]', el).forEach((x) => x.onclick = () => modal('Cancel payment', `<form id="fvc"><p>The payment stays in the list but is not counted.</p><label for="vcr">Reason</label><input id="vcr" maxlength="200" required>
+    <div style="margin-top:14px"><button type="submit">Cancel payment</button></div></form>`, (b) => {
+    $('#fvc', b).onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api('vpay_cancel', { id: x.dataset.vcancel, reason: $('#vcr', b).value }); dlg.close(); toast('Payment cancelled'); render(); }); };
+  }));
   const fl = $('[data-full]', el); if (fl) fl.onclick = () => busy(fl, async () => { $('#fullledger', el).innerHTML = `<h3 style="margin:24px 0 10px">Full ledger</h3><div class="khata">${await vendorKhata(code)}</div>`;
     $$('[data-vrate]', el).forEach((b) => b.onclick = () => vendorRate(b.dataset.vrate, b.dataset.cur)); $('#fullledger', el).scrollIntoView({ behavior: 'smooth' }); });
   $('[data-renv]', el).onclick = () => modal('Rename', `<form id="frv"><label for="vn2">Name</label><input id="vn2" maxlength="80" required>
