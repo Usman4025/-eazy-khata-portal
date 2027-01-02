@@ -569,7 +569,7 @@ V.vendor = async (arg) => {
       { t: 'Paid', n: 1, f: (v) => n0(v.paid) },
       { t: 'Remaining due', n: 1, f: (v) => v.his_remaining != null ? `<b>${n0(v.his_remaining)}</b><br><span class="mute" style="font-size:12px">his statement ${dshow(v.his_date)}</span>` : `<b>${n0(v.remaining)}</b><br><span class="mute" style="font-size:12px">from groups</span>` }], d.list,
       { click: 1, foot: ['Total', '', n0(tot('opening')), n0(tot('due')), n0(tot('paid')), n0(d.list.reduce((x, v) => x + Number(v.his_remaining ?? v.remaining ?? 0), 0))] }) +
-    `<p class="mute" style="font-size:13px">"Groups due" = the customer transactions we found in his vendor groups, at the vendor rate. Remaining due comes from his own statement while our tracking still misses some of his transactions (open a statement group to see how much is found).</p>`;
+    `<p class="mute" style="font-size:13px">"Groups due" = the receipt pictures he sent in his vendor groups, at the vendor rate, plus his packages. Remaining due comes from his own statement when he sends one.</p>`;
   }
   const d = await api('stmt_detail', { code: arg }); V.vendor.d = d;
   const work = d.groups.filter((g) => !g.statement_only), stg = d.groups.filter((g) => g.statement_only);
@@ -586,7 +586,7 @@ V.vendor = async (arg) => {
   return `<div class="head"><h2><a href="#vendor">Statement groups</a> › ${esc(d.vendor.code)} ${esc(d.vendor.name)}</h2>
     <span class="mute">${stg.length ? 'WhatsApp statement group: ' + stg.map((g) => esc(g.group_name)).join(', ') : 'No WhatsApp statement group linked yet'}</span></div>
   <div class="kpis"><div><small>Old due ${dshow(d.days[0]?.d)}</small><strong>${n0(d.opening)} SAR</strong></div>
-    <div><small>His total (all groups)</small><strong>${T('hisTotal') ? n0(T('hisTotal')) + ' SAR' : '-'}</strong><small>${found != null ? `we found ${n0(T('due'))} SAR in his groups (${found}%)` : `groups due ${n0(T('due'))} SAR`}</small></div>
+    <div><small>His total (all groups)</small><strong>${T('hisTotal') ? n0(T('hisTotal')) + ' SAR' : '-'}</strong><small>${found != null ? `our vendor ledger: ${n0(T('due'))} SAR (${found}%)` : `groups due ${n0(T('due'))} SAR`}</small></div>
     <div><small>Paid</small><strong>${n0(T('paid'))} SAR</strong></div>
     <div class="y"><small>Remaining due${lastHis ? ' · his statement ' + dshow(lastHis.d) : ''}</small><strong>${n0(lastHis ? lastHis.his : bal)} SAR</strong></div></div>
   <div class="btns noprint" style="margin-bottom:12px"><button class="ghost sm" data-renv>Rename</button><button class="ghost sm" data-full>Full ledger</button></div>
@@ -595,12 +595,12 @@ V.vendor = async (arg) => {
     ...work.map((g) => ({ t: esc(g.group_name), n: 1, f: (r) => { const x = r.dues.find((y) => y.gid === g.group_id); return x ? (g.group_id === '__packages' ? n0(x.due) : `<a href="#vgroup-${encodeURIComponent(g.group_id)}">${n0(x.due)}</a>`) : ''; } })),
     { t: 'Groups total', n: 1, f: (r) => `<b>${n0(r.due)}</b>` },
     { t: 'His total today', n: 1, f: (r) => r.hisTotal != null ? n0(r.hisTotal) : '' },
-    { t: 'Not found yet', n: 1, f: (r) => r.gap == null ? '' : `<span class="${Math.abs(r.gap) > 5 ? 'bad' : 'good'}">${n0(r.gap)}</span>` },
+    { t: 'Difference', n: 1, f: (r) => r.gap == null ? '' : `<span class="${Math.abs(r.gap) > 5 ? 'bad' : 'good'}">${n0(r.gap)}</span>` },
     { t: 'Paid', n: 1, f: (r) => n0(r.paid) },
     { t: 'Remaining due', n: 1, f: (r) => `<b>${n0(r.his != null ? r.his : r.bal)}</b>` }],
     [...rows].reverse(), { foot: ['Total', '', '', ...work.map((g) => n0(rows.reduce((x, r) => x + Number((r.dues.find((y) => y.gid === g.group_id) || {}).due || 0), 0))), n0(T('due')), n0(T('hisTotal')), n0(T('gap')), n0(T('paid')), n0(lastHis ? lastHis.his : bal)] }) +
-  `<p class="mute" style="font-size:13px">Each group's daily due = its customer transactions that day ÷ the vendor rate (tap a number to open that group's ledger). "His total today" is what his statement charges for all groups.
-    "Not found yet" = his total − what we found in his groups: transactions we could not match yet (mostly requests sent only as a picture). It gets smaller when pictures are read. Remaining due is from his statement; on days without his statement it is our own count.</p>
+  `<p class="mute" style="font-size:13px">Each group's daily due = the receipt pictures the vendor sent there that day ÷ the vendor rate (tap a number to open that group's ledger). "His total today" is what his statement charges for all groups.
+    "Difference" = his total − our vendor ledger. Remaining due is from his statement; on days without his statement it is our own count.</p>
   <div id="fullledger"></div>`;
 };
 V.vendor.after = (el) => {
@@ -670,17 +670,17 @@ V.vgroup = async (arg) => {
     <span class="mute">${g.vendor_code ? `Linked to statement group <a href="#vendor-${esc(g.vendor_code)}">${esc(g.vendor_code)} ${esc(g.vendor || '')}</a>` : '<span class="bad">Not linked to a statement group</span>'}</span></div>
   <div class="kpis"><div><small>Transactions</small><strong>${n0(d.tx.length)}</strong></div><div><small>PKR</small><strong>${n0(sum(d.tx, 'pkr'))}</strong></div>
     <div class="y"><small>Total due (at vendor rate)</small><strong>${n0(totDue)} SAR</strong></div>
-    <div><small>Sent here but not found in a customer ledger</small><strong class="${d.missing.length ? 'bad' : ''}">${d.missing.length}</strong></div></div>
+    <div><small>Receipts to check (not counted)</small><strong class="${d.missing.length ? 'bad' : ''}">${d.missing.length}</strong></div></div>
   <div class="btns noprint" style="margin-bottom:10px"><button class="ghost sm" id="vgp">Print</button></div>` +
   table([{ t: 'Time', f: (l) => l.k === 'day' ? `<b>${dshow(l.d)}</b>` : esc(l.time || '') },
-    { t: 'Customer', f: (l) => l.k === 'day' ? `<b>Day total · ${l.n} transaction(s)${l.miss ? ` · <span class="bad">${l.miss} not found</span>` : ''}</b>` : l.k === 'tx' ? `<a href="#ledger-${esc(l.code)}">${esc(l.code)} ${esc(l.customer || '')}</a>` : '<span class="bad">not found in any customer ledger</span>' },
+    { t: 'Customer', f: (l) => l.k === 'day' ? `<b>Day total · ${l.n} transaction(s)${l.miss ? ` · <span class="bad">${l.miss} to check</span>` : ''}</b>` : l.k === 'tx' ? (l.code ? `<a href="#ledger-${esc(l.code)}">${esc(l.code)} ${esc(l.customer || '')}</a>` : '<span class="mute">customer not linked yet</span>') : '<span class="bad">to check</span>' },
     { t: 'Details', f: (l) => l.k === 'day' ? '' : `<span style="font-size:14px">${esc(l.text || '')}</span>${l.k === 'tx' && l.matched_by === 'account (amount differs)' && l.vendor_pkr ? ` <span class="pill r">group shows ${n0(l.vendor_pkr)}</span>` : ''}` },
     { t: 'PKR', n: 1, f: (l) => l.k === 'miss' ? n0(l.amt) : `${l.k === 'day' ? '<b>' : ''}${n0(l.pkr)}${l.k === 'day' ? '</b>' : ''}` },
     { t: 'Vendor rate', n: 1, f: (l) => l.k === 'miss' ? '' : (l.rate ?? '') },
     { t: 'Due SAR', n: 1, f: (l) => l.k === 'day' ? `<b>${n2(l.due)}</b>` : l.k === 'tx' ? n2(l.due) : '' },
     { t: 'Receipt', f: (l) => l.k === 'tx' ? (l.receipt_at ? '<span class="good">✓</span>' : '<span class="mute">-</span>') : '' }], lines,
     { stack: false, rowCls: (l) => l.k === 'day' ? 'dayrow' : l.k === 'miss' ? 'flag' : '', empty: 'No transactions yet.', foot: ['', 'Total', '', n0(sum(d.tx, 'pkr')), '', n2(totDue), ''] }) +
-  `<p class="mute" style="font-size:13px">Due SAR = PKR ÷ vendor rate of that day. Yellow rows were sent to this group but no customer transaction with the same account + amount (or the same picture) was found — check if it is missing in a customer khata.</p>`;
+  `<p class="mute" style="font-size:13px">Each row is one receipt picture the vendor sent in this group. Due SAR = PKR ÷ vendor rate of that day. Yellow rows are receipts with an unclear amount: they are not counted until someone checks them.</p>`;
 };
 V.vgroup.after = () => { $('#vgp').onclick = () => print(); };
 
