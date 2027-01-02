@@ -491,42 +491,67 @@ async function vendorKhata(code) {
 }
 
 // payment messages from the staff group and customer groups: the due goes down only after Confirm
-const payBox = (pays) => `<div class="head"><h3 style="margin:0">Payments to confirm${pays ? ` (${pays.length})` : ''}</h3><span class="mute">Payment messages found in the staff group and customer groups. The customer's due goes down only after you press Confirm.</span></div>
-  ${!pays ? '<p class="bad">Could not load the payments. Open this page again.</p>' : pays.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` },
+const payBox = (pays) => `${table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` },
     { t: 'Customer', f: (r) => r.code ? `${esc(r.code)} ${esc(r.name || '')}` : `<select data-pcode="${r.id}" aria-label="Customer" style="min-width:190px"><option value="">Choose customer (${esc(r.who || '?')})</option>${custOpts()}</select>` },
     { t: 'Message', f: (r) => `${esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 120))}<br><small class="mute">${r.source === 'staff' ? 'Staff group' : 'Customer group'}${r.both_groups ? ' · written in both groups' : ''}${r.sender ? ' · ' + esc(r.sender) : ''}</small>${r.warn ? `<br><span class="bad">${esc(r.warn)}</span>` : ''}` },
     { t: 'Due now', n: 1, f: (r) => r.due == null ? '' : n0(r.due) },
     { t: 'Paid SAR', n: 1, f: (r) => r.warn ? n2(r.sar) : `<input data-psar="${r.id}" type="number" min="0.01" step="0.01" inputmode="decimal" aria-label="Paid SAR" style="width:110px;text-align:right" value="${r.sar == null ? '' : Number(r.sar)}">` },
     { t: '', f: (r) => r.warn ? `<span class="noprint"><button class="sm" data-payundo="${r.id}">Undo my confirm</button></span>`
-      : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-payok="${r.id}">Confirm</button> <button class="ghost sm" data-payno="${r.id}">Not a payment</button></span>` }], pays) : '<p class="mute">No payments waiting. 👍</p>'}
-  <div style="height:22px"></div>`;
+      : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-payok="${r.id}">Confirm</button> <button class="ghost sm" data-payno="${r.id}">Not a payment</button></span>` }], pays)}`;
 
-V.check = async () => {
-  const [rows, media, pend, pays] = await Promise.all([api('to_check'), api('mreview_list').catch(() => []), api('pending_list').catch(() => []), api('pay_list').catch(() => null)]);
-  if (pays?.some((p) => !p.code)) await needCustomers();
-  V.check.rows = rows; V.check.media = media; V.check.pays = pays || []; V.check.pend = pend;
-  return `<div class="head"><h2>To check</h2><span class="mute">Package orders to choose, lines the AI check flagged (also receipt pictures with a different amount), transfers without rate</span></div>
-  <div class="btns noprint" style="margin-bottom:14px"><button class="y" data-add>+ Add missing transaction</button></div>
-  ${payBox(pays)}
-  ${table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name)}` },
+const PEND_HELP = 'Confirm it, Set aside if the check is wrong, Open to fix the amount, or Not valid to put a wrong one in the bin (Restore line brings it back).';
+const MEDIA_HELP = 'Read by your own server. It may be a request that was never typed: add it, or mark it as not a request.';
+const pendWarn = (r) => !!r.ai_flag || r.cr_status === 'differs' || r.cr_status === 'unclear';
+const checkLines = (rows) => table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name)}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.status === 'review' ? `${r.note && /package chosen/i.test(r.note) ? esc(r.note) : 'Package order: choose package'}${r.ai_flag ? `<br><span class="bad">${esc(r.ai_flag)}</span>` : ''}` : r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>${r.ai_suggested_pkr ? ` · suggests ${n0(r.ai_suggested_pkr)}` : ''}` : 'No rate for this customer at that time' },
-    { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { empty: 'Nothing to check. 👍', click: 1 })}
-  <div class="head" style="margin-top:26px"><h3 style="margin:0">Waiting for the vendor's receipt (${pend.length})</h3><span class="mute">Not in the ledger yet. No matching receipt picture (same number, same amount, successful; 2-3 receipts that add up also count) after 2 hours, or the receipt is different. Confirm it, Set aside if the check is wrong, Open to fix the amount, or Not valid to put a wrong one in the bin (Restore line brings it back).</span></div>
-  ${pend.length ? table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><small class="mute">${esc(r.hours)} h ago</small>` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
+    { t: 'PKR', n: 1, f: (r) => n0(r.pkr) }, { t: '', f: (r, i) => '' }], rows, { click: 1 });
+const checkPend = (rows) => table([{ t: 'When', f: (r) => `${dshow(r.business_date)} ${esc(r.time)}<br><small class="mute">${esc(r.hours)} h ago</small>` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Message', f: (r) => esc(String(r.text || '').replace(/\s+/g, ' ').slice(0, 90)) },
     { t: 'Why', f: (r) => r.ai_flag ? `<span class="bad">${esc(r.ai_flag)}</span>` : r.cr_status === 'unclear' ? `Receipt unclear (${n0(r.cr_pkr)} PKR)` : r.cr_status === 'differs' ? `<span class="bad">Receipt shows ${n0(r.cr_pkr)} PKR</span>` : 'No matching receipt yet' },
     { t: 'PKR', n: 1, f: (r) => n0(r.pkr) },
-    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button> <button class="ghost sm" data-pbin="${r.id}" title="Wrong transaction: put it in the bin (can be restored)">Not valid</button></span>` }], pend) : '<p class="mute">Nothing waiting. 👍</p>'}
-  <div class="head" style="margin-top:26px"><h3 style="margin:0">Pictures &amp; voice notes from customers (${media.length})</h3><span class="mute">Read by your own server. They may be a request that was never typed: add it, or mark it as not a request.</span></div>
-  ${media.length ? table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
+    { t: '', f: (r) => `<span class="noprint" style="white-space:nowrap"><button class="sm" data-pok="${r.id}">Confirm</button> <button class="ghost sm" data-pside="${r.id}" title="The check is wrong: count this transaction in the ledger">Set aside</button> <button class="ghost sm" data-pedit="${r.id}">Open</button> <button class="ghost sm" data-pbin="${r.id}" title="Wrong transaction: put it in the bin (can be restored)">Not valid</button></span>` }], rows);
+const checkMedia = (rows) => table([{ t: 'When', f: (r) => `${dshow(r.date)} ${esc(r.time)}` }, { t: 'Customer', f: (r) => `${esc(r.code)} ${esc(r.name || '')}` },
     { t: 'Type', f: (r) => r.kind === 'voice' ? '🎤 Voice note' : r.kind === 'agent' ? '💵 Agent cash' : '🖼 Picture' },
     { t: 'What it says', f: (r) => `<span style="font-size:13px">${esc(String(r.read_text || '').replace(/\s+/g, ' ').slice(0, 220))}</span>${r.account ? `<br><small class="mute">Account: ${esc(r.account)}</small>` : ''}` },
     { t: 'Amount heard', n: 1, f: (r) => r.suggested_pkr ? n0(r.suggested_pkr) : '' },
     { t: '', f: (r, i) => r.kind === 'agent' ? `<span class="noprint"><button class="ghost sm" data-mno="${r.message_id}">Done (fixed by hand)</button></span>`
-      : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], media) : '<p class="mute">Nothing here. 👍</p>'}`;
+      : `<span class="noprint" style="white-space:nowrap"><button class="sm" data-madd="${r.message_id}">Add</button> <button class="ghost sm" data-mno="${r.message_id}">Not a request</button></span>` }], rows);
+
+// To check: every open item is in exactly one category. One button per category, only the chosen list shows.
+// "from" says which request fills the category: when that request fails the button shows "!" instead of a false 0.
+const CHECK_CATS = [
+  { k: 'pay', from: 'pays', t: 'Payments to confirm', h: "Payment messages found in the staff group and customer groups. The customer's due goes down only after you press Confirm.", draw: payBox },
+  { k: 'pkg', from: 'rows', t: 'Package orders', h: 'Tap a line to choose the package.', is: (r) => r.status === 'review', draw: checkLines },
+  { k: 'warn', from: 'rows', t: 'Ledger warnings', h: 'Already in the ledger, but the AI check or the receipt picture does not agree. Tap a line to open it.', is: (r) => r.status !== 'review' && r.ai_flag, draw: checkLines },
+  { k: 'rate', from: 'rows', t: 'No rate', h: 'The customer had no rate at that time. Tap a line to open it.', is: (r) => r.status !== 'review' && !r.ai_flag, draw: checkLines },
+  { k: 'wait', from: 'pend', t: 'No vendor receipt', h: `Not in the ledger yet: no matching receipt picture after 2 hours (same number, same amount, successful; 2-3 receipts that add up also count). ${PEND_HELP}`, is: (r) => !pendWarn(r), draw: checkPend },
+  { k: 'pwarn', from: 'pend', t: 'Waiting, with a warning', h: `Not in the ledger yet, and the receipt is different or unclear, or the self-check found a problem. ${PEND_HELP}`, is: (r) => pendWarn(r), draw: checkPend },
+  { k: 'voice', from: 'media', t: 'Voice notes', h: MEDIA_HELP, is: (r) => r.kind === 'voice', draw: checkMedia },
+  { k: 'norq', from: 'media', t: 'Receipts without request', h: `The vendor sent a receipt, but no request for it is in the ledger. ${MEDIA_HELP}`, is: (r) => r.kind !== 'voice' && r.kind !== 'agent' && /^Vendor receipt/i.test(r.reason || ''), draw: checkMedia },
+  { k: 'pic', from: 'media', t: 'Pictures and missed requests', h: MEDIA_HELP, is: (r) => r.kind !== 'voice' && r.kind !== 'agent' && !/^Vendor receipt/i.test(r.reason || ''), draw: checkMedia },
+  { k: 'agent', from: 'media', t: 'Agent cash', h: 'Agent cash that is probably on the wrong customer. Fix it by hand, then press Done.', is: (r) => r.kind === 'agent', draw: checkMedia },
+];
+V.check = async () => {
+  const or = (a) => api(a).catch(() => null);
+  const [rows, media, pend, pays] = await Promise.all([api('to_check'), or('mreview_list'), or('pending_list'), or('pay_list')]);
+  if (pays?.some((p) => !p.code)) await needCustomers();
+  V.check.media = media || []; V.check.pend = pend || [];
+  const src = { rows, media, pend, pays };
+  const cats = V.check.cats = CHECK_CATS.map((c) => ({ ...c, rows: src[c.from] && (c.is ? src[c.from].filter(c.is) : src[c.from]) }));
+  // the chosen category stays after Confirm, Add and so on; the first visit opens the first one with items
+  if (!V.check.cat) V.check.cat = (cats.find((c) => c.rows?.length) || cats[0]).k;
+  const on = (c) => c.k === V.check.cat, total = cats.reduce((x, c) => x + (c.rows?.length || 0), 0);
+  return `<div class="head"><h2>To check</h2><span class="mute">${n0(total)} item(s) open. Choose a category.</span></div>
+  <div class="cats noprint">${cats.map((c) => `<button type="button" class="ghost" data-cat="${c.k}" aria-pressed="${on(c)}"><span>${c.t}</span><b class="${c.rows ? '' : 'bad'}">${c.rows ? n0(c.rows.length) : '!'}</b></button>`).join('')}</div>
+  <div class="btns noprint" style="margin-bottom:22px"><button class="y" data-add>+ Add missing transaction</button></div>
+  ${cats.map((c) => `<section data-catlist="${c.k}"${on(c) ? '' : ' hidden'}><div class="head"><h3>${c.t}${c.rows ? ` (${n0(c.rows.length)})` : ''}</h3><span class="mute">${c.h}</span></div>
+    ${!c.rows ? '<p class="bad">Could not load this list. Open this page again.</p>' : c.rows.length ? c.draw(c.rows) : '<p class="mute">Nothing here. 👍</p>'}</section>`).join('')}`;
 };
 V.check.after = (el) => {
+  $$('[data-cat]', el).forEach((bt) => bt.onclick = () => { V.check.cat = bt.dataset.cat;
+    $$('[data-cat]', el).forEach((x) => x.setAttribute('aria-pressed', x === bt));
+    $$('[data-catlist]', el).forEach((x) => { x.hidden = x.dataset.catlist !== bt.dataset.cat; }); });
   $$('[data-payok]', el).forEach((bt) => bt.onclick = () => { const id = Number(bt.dataset.payok), sar = Number($(`[data-psar="${id}"]`, el).value), sel = $(`[data-pcode="${id}"]`, el);
     if (sel && !sel.value) return toast('Choose the customer first');
     if (!(sar > 0)) return toast('Type the amount in SAR first');
@@ -545,7 +570,7 @@ V.check.after = (el) => {
     busy(bt, async () => { await api('pending_confirm', { id: Number(bt.dataset.pbin), decision: 'not_valid', reason: 'not valid: wrong transaction (accountant)' }); toast('Put in the bin: not in the ledger. Restore line brings it back.'); render(); }); });
   $$('[data-pedit]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.pend.find((x) => String(x.id) === bt.dataset.pedit);
     editTx({ ...r, kind: 'transfer', status: 'pending', qty: 1 }); });
-  $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
+  $$('tr.click', el).forEach((tr) => tr.onclick = () => { const r = V.check.cats.find((c) => c.k === tr.closest('[data-catlist]').dataset.catlist).rows[tr.dataset.i]; editTx({ ...r, qty: 1 }); });
   $$('[data-madd]', el).forEach((bt) => bt.onclick = (e) => { e.stopPropagation(); const r = V.check.media.find((x) => String(x.message_id) === bt.dataset.madd);
     addTx(r.code, 'transfer', { date: r.date, time: r.time, pkr: r.suggested_pkr ? Math.round(r.suggested_pkr) : '', text: String(r.account || r.read_text || '').slice(0, 200),
       reason: r.kind === 'voice' ? 'customer asked in a voice note' : 'customer sent account details as a picture',
