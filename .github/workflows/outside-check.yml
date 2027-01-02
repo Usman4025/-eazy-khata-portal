@@ -1,0 +1,26 @@
+# Checks from outside that the portal opens and that the system's own watchdog is still running.
+# It needs no keys and sees no data. GitHub emails the owner when it fails.
+name: Outside check
+on:
+  schedule:
+    - cron: '23 * * * *' # every hour
+  pull_request:
+    paths: ['.github/workflows/outside-check.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CURL: curl -fsSL --max-time 30 --retry 5 --retry-delay 30 --retry-all-errors
+    steps:
+      - name: The portal page opens
+        run: |
+          $CURL https://usman4025.github.io/-eazy-khata-portal/ -o index.html
+          grep -q 'app.js' index.html
+          $CURL https://usman4025.github.io/-eazy-khata-portal/app.js -o app.js
+          test -s app.js && node --check app.js
+      - name: The watchdog on the server is running
+        if: always()
+        run: $CURL https://npbuiplisvqommyrnina.supabase.co/functions/v1/ek-watch | grep -q '"ok":true'
